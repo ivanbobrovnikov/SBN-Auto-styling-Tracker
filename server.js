@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-02-redobackfill";
+const BUILD = "2026-12-02-redopeople";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5230,9 +5230,35 @@ const REDO_REASONS = ["Contamination (dust or dirt in the film)", "Bubbles or wa
 const redoList = (db) => (db.redos = db.redos || []);
 function redoRoster(db, sale) {
   const out = [], seen = new Set(), add = (p) => { const k = `${p.type}:${p.id}`; if (!seen.has(k)) { seen.add(k); out.push(p); } };      // a person listed twice on a job is still ONE person: a redo (or a car worked) is never counted against them twice
-  saleEmployeeIds(sale).forEach((id) => { const e = db.employees.find((x) => x.id === id); add({ type: "employee", id, name: e ? e.name : (sale.employeeNames || "Removed employee") }); });
+  saleEmployeeIds(sale).forEach((id) => { const e = db.employees.find((x) => x.id === id); if (e) return add({ type: "employee", id, name: e.name }); redoSplitNames(db, sale.employeeNames || "Removed employee").forEach(add); });      // an id that no longer resolves falls back to the names typed on the job, ONE PERSON EACH
   (sale.managerHelperIds || []).forEach((id) => { const m = db.managers.find((x) => x.id === id); add({ type: "manager", id, name: m ? m.name : "Removed manager" }); });
   return out;
+}
+// "Brian, Palm & Nick" is three people, never one. Each name is matched to a real tech or manager when it can be (so they get their own row and count), otherwise it stays a person of its own.
+function redoSplitNames(db, text) {
+  const known = (low) => db.employees.find((x) => String(x.name || "").trim().toLowerCase() === low) || db.employees.find((x) => String(x.name || "").trim().toLowerCase().split(/\s+/)[0] === low)
+    || db.managers.find((x) => String(x.name || "").trim().toLowerCase() === low || String(x.name || "").trim().toLowerCase().split(/\s+/)[0] === low);
+  const pieces = [];
+  String(text || "").split(/\s*(?:,|&|\/|\band\b|\+)\s*/i).map((n) => n.trim()).filter(Boolean).forEach((n) => {
+    const words = n.split(/\s+/);          // "Palm Nick" (comma forgotten): when every word is a known tech's name it is several people, not one
+    if (words.length > 1 && !known(n.toLowerCase()) && words.every((w) => known(w.toLowerCase()))) words.forEach((w) => pieces.push(w)); else pieces.push(n);
+  });
+  return pieces.map((n) => {
+    const low = n.toLowerCase(), e = db.employees.find((x) => String(x.name || "").trim().toLowerCase() === low) || db.employees.find((x) => String(x.name || "").trim().toLowerCase().split(/\s+/)[0] === low);
+    if (e) return { type: "employee", id: e.id, name: e.name };
+    const m = db.managers.find((x) => String(x.name || "").trim().toLowerCase() === low || String(x.name || "").trim().toLowerCase().split(/\s+/)[0] === low);
+    return m ? { type: "manager", id: m.id, name: m.name } : { type: "employee", id: "name:" + low, name: n };
+  });
+}
+// A redo logged earlier may hold one person whose name is really several ("Brian, Palm Nick"): split it into the individuals so each is counted on their own.
+function redoPeopleSplit(db, people) {
+  const out = new Map();
+  (people || []).forEach((p) => {
+    const real = p.type === "manager" ? db.managers.some((x) => x.id === p.id) : db.employees.some((x) => x.id === p.id);
+    const parts = !real && /,|&|\/|\band\b|\+/i.test(String(p.name || "")) ? redoSplitNames(db, p.name) : [p];
+    parts.forEach((q) => out.set(`${q.type}:${q.id}`, q));
+  });
+  return [...out.values()];
 }
 const redoPeopleOnce = (e) => [...new Map((e.people || []).map((p) => [`${p.type}:${p.id}`, p])).values()];      // events logged before this had the same person twice when the job did; they count once
 function redoActorName(db, req) { if (req.auth && req.auth.role === "owner") return "Owner"; const m = (db.managers || []).find((x) => req.auth && x.id === req.auth.id); return m ? m.name : "Manager"; }
@@ -5261,7 +5287,7 @@ function autoLinkRedos(db) {
 }
 function redoStats(db, query) {
   const { start, end } = dateRangeFor(query), startDay = EASTERN_DAY_FMT.format(new Date(start)), endDay = EASTERN_DAY_FMT.format(new Date(end));
-  const events = redoList(db).filter((e) => e.date >= startDay && e.date <= endDay).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (a.createdAt < b.createdAt ? 1 : -1)));
+  const events = redoList(db).filter((e) => e.date >= startDay && e.date <= endDay).map((e) => ({ ...e, people: redoPeopleSplit(db, e.people) })).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (a.createdAt < b.createdAt ? 1 : -1)));
   const people = new Map(), get = (p) => { const k = `${p.type}:${p.id}`; if (!people.has(k)) people.set(k, { key: k, type: p.type, id: p.id, name: p.name, redos: 0, cars: 0, reasons: {} }); return people.get(k); };
   db.sales.filter((s) => s.status === "arrived" && !s.isRedo && s.date && EASTERN_DAY_FMT.format(new Date(s.date)) >= startDay && EASTERN_DAY_FMT.format(new Date(s.date)) <= endDay).forEach((s) => redoRoster(db, s).forEach((p) => { get(p).cars++; }));
   events.filter((e) => !e.notFault).forEach((e) => redoPeopleOnce(e).forEach((p) => { const r = get(p); r.redos++; r.reasons[e.reason] = (r.reasons[e.reason] || 0) + 1; }));
