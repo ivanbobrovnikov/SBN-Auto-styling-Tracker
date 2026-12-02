@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-02-redolayout";
+const BUILD = "2026-12-02-missedsweep";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -693,6 +693,12 @@ function isSeparateAppointmentRule(existing, incomingIso, incomingTitle, incomin
 
 // A short, plain record of every message GHL sent the shop and what the shop did with it (newest first, the last 200), so a booking that "never showed up" can be traced in seconds.
 let lastUpsertNote = { isNew: false, revived: false };
+// Ids of appointments that were removed ON PURPOSE in the tracker (deleted, merged into another job): the missed-appointment sweep must never bring those back.
+function tombstone(db, sale) {
+  if (!sale) return; db.ghlIgnored = db.ghlIgnored || [];
+  [sale.ghlOpportunityId, sale.ghlAppointmentId].filter(Boolean).map((x) => String(x).split("~")[0]).forEach((id) => { if (!db.ghlIgnored.includes(id)) db.ghlIgnored.push(id); });
+  if (db.ghlIgnored.length > 4000) db.ghlIgnored = db.ghlIgnored.slice(-4000);
+}
 function hookNote(db, e) {
   if (!db.hookLog) db.hookLog = [];
   const now = Date.now();
@@ -1938,7 +1944,7 @@ app.post("/api/webhook/ghl/delete", (req, res) => {
   const target = resolveGhlTarget(db, payload, "delete", req);
   if (target.ambiguous) { hookNote(db, { route: "deleted", outcome: "not applied", reason: "could not tell which job (more than one match)", appt: seenId(payload, req) }); saveDB(db); return res.json({ ok: true, found: true, ambiguous: true }); }
   const before = db.sales.length, gone = target.sale;
-  if (target.sale) db.sales = db.sales.filter((s) => s !== target.sale);
+  if (target.sale) { tombstone(db, target.sale); db.sales = db.sales.filter((s) => s !== target.sale); }
   const found = db.sales.length < before;
   hookNote(db, found ? { route: "deleted", outcome: "deleted the job", reason: target.via ? `matched by ${target.via}: the ID in the workflow didn't match the booking's` : undefined, appt: seenId(payload, req), customer: gone.customerName || "", car: gone.car || "" } : { route: "deleted", outcome: "not found", reason: notFoundReason(target, req, payload), appt: seenId(payload, req), contactId: ghlAltIds(req.body, payload).contactId });
   saveDB(db);
@@ -2028,6 +2034,7 @@ app.post("/api/sales", requireManager, (req, res) => {
 
 app.delete("/api/sales/:id", requireManager, (req, res) => {
   const db = loadDB();
+  tombstone(db, db.sales.find((s) => s.id === req.params.id));
   db.sales = db.sales.filter((s) => s.id !== req.params.id);
   // Cash that was auto-logged from this job's payment has nothing left to point at once the
   // job is gone - leaving it would overstate cash on hand with money nobody can trace.
@@ -3149,6 +3156,7 @@ function mergeJobPair(db, req, liveId, earlierId, opts) {
   }
   db.tips.forEach((t) => { if (t.saleId === live.id) t.saleId = earlier.id; });
   db.cashEntries.forEach((c) => { if (c.autoFromJob && c.saleId === live.id) c.saleId = earlier.id; });
+  tombstone(db, live);        // its appointment is now part of the earlier job: the sweep must not bring it back as a new one
   db.sales = db.sales.filter((s) => s.id !== live.id);
   logAudit(db, req, earlier, (opts && opts.label) || "Merged back (it was a reschedule)", fromDate.slice(0, 10), earlier.date.slice(0, 10));
   return { ok: true, id: earlier.id };
@@ -4926,6 +4934,7 @@ app.post("/api/owner/dedupe-contacts", requireOwner, (req, res) => {
 
   if (!dryRun) {
     const removeIds = new Set(plan.flatMap((p) => p.remove.map((r) => r.id)));
+    db.sales.filter((s) => removeIds.has(s.id)).forEach((s) => tombstone(db, s));
     db.sales = db.sales.filter((s) => !removeIds.has(s.id));
     saveDB(db);
   }
@@ -5321,6 +5330,74 @@ app.post("/api/owner/redo-calendars", requireOwner, (req, res) => {
   existing.forEach((s) => { if (applyRedoRules(db, s, { force: true })) flagged++; });
   autoLinkRedos(db);
   saveDB(db); res.json({ ok: true, isRedo: true, flagged, linked: redoList(db).length - before });
+});
+
+// ===== MISSED-APPOINTMENT SWEEP =====
+// A booking webhook can be lost (GHL does not retry, a restart, a hiccup). So every few minutes this reads the appointments GHL actually holds on this shop's calendars (the last few days and the next 60) and
+// brings in any that the tracker does not have. An appointment counts as "here" when the tracker has it by its GHL id, or has the same customer on the same calendar at the same time; one the owner removed on purpose
+// (deleted or merged) is never brought back; cancelled ones are skipped. A recovered job is marked "Recovered from GHL" in Edit History and the hook log, keeps GHL's own booking time as its close time, and takes the rep
+// this customer's other jobs already have (when that is unambiguous). MISSING_SWEEP_MINUTES changes how often (default 10); 0 turns it off.
+const MISSING_SWEEP_MS = (process.env.MISSING_SWEEP_MINUTES !== undefined && process.env.MISSING_SWEEP_MINUTES !== "" ? parseFloat(process.env.MISSING_SWEEP_MINUTES) : 10) * 60000;
+let sweepBusy = false;
+async function runMissingSweep(opts) {
+  opts = opts || {};
+  if (!ghlConfigured()) return { skipped: true, reason: "no GHL link" };
+  if (sweepBusy) return { skipped: true, reason: "already running" };
+  sweepBusy = true;
+  try {
+    const headers = { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-04-15", Accept: "application/json" }, now = Date.now();
+    const db0 = loadDB(), cals = new Set([...redoCalendarSet(db0), ...String(process.env.GHL_SWEEP_CALENDARS || "").split(",").map((x) => x.trim()).filter(Boolean)]);
+    db0.sales.forEach((x) => { if (x.calendarId && Date.parse(x.date) > now - 120 * 86400000) cals.add(String(x.calendarId)); });
+    const from = now - 3 * 86400000, to = now + 60 * 86400000, events = [], problems = [];
+    for (const calId of cals) {
+      for (let t = from; t < to; t += 28 * 86400000) {
+        try {
+          const r = await fetch(`${GHL_API_BASE}/calendars/events?locationId=${encodeURIComponent(GHL_LOCATION_ID)}&calendarId=${encodeURIComponent(calId)}&startTime=${t}&endTime=${Math.min(t + 28 * 86400000, to)}`, { headers, signal: AbortSignal.timeout(20000) });
+          const b = await r.json().catch(() => null);
+          if (!r.ok || !b) { problems.push(`${calId}: GHL said ${r.status}`); continue; }
+          (b.events || []).forEach((e) => events.push({ ...e, calendarId: e.calendarId || calId }));
+        } catch (e) { problems.push(`${calId}: ${e.message}`); }
+        await new Promise((ok) => setTimeout(ok, 120));
+      }
+    }
+    const db = loadDB(), have = new Set((db.ghlIgnored || []).map(String));
+    db.sales.forEach((x) => [x.ghlOpportunityId, x.ghlAppointmentId].filter(Boolean).forEach((i) => have.add(String(i).split("~")[0])));
+    const seen = new Set(), missing = [];
+    events.forEach((e) => {
+      if (!e.id || seen.has(e.id)) return; seen.add(e.id);
+      if (evCancelled(e) || have.has(String(e.id))) return;
+      const at = evStartMs(e); if (isNaN(at)) return;
+      if (Date.parse(e.dateAdded) > now - 6 * 60000) return;                       // just booked: give its own webhook the first chance
+      const twin = db.sales.some((x) => x.contactId && e.contactId && x.contactId === e.contactId && Math.abs(Date.parse(x.date) - at) < 60000 && (!x.calendarId || !e.calendarId || String(x.calendarId) === String(e.calendarId)));
+      if (!twin) missing.push(e);
+    });
+    const out = { at: new Date().toISOString(), calendars: cals.size, found: seen.size, missing: missing.length, recovered: 0, problems: problems.slice(0, 5), list: missing.slice(0, 20).map((e) => ({ id: e.id, title: e.title || "", start: e.startTime || "", calendarId: e.calendarId })) };
+    if (opts.apply === false) return out;
+    const contacts = {};
+    for (const e of missing.slice(0, 25)) {                                         // a few per pass: the rest next time, so GHL is never hammered
+      if (e.contactId && !contacts[e.contactId]) {
+        try { const r = await fetch(`${GHL_API_BASE}/contacts/${e.contactId}`, { headers: { ...headers, Version: "2021-07-28" }, signal: AbortSignal.timeout(10000) }); const b = await r.json().catch(() => null); if (r.ok && b && b.contact) contacts[e.contactId] = b.contact; } catch (x) { /* imported without a name */ }
+        await new Promise((ok) => setTimeout(ok, 120));
+      }
+    }
+    const db2 = loadDB();
+    missing.slice(0, 25).forEach((e) => {
+      const c = contacts[e.contactId] || {}, name = [c.firstName, c.lastName].filter(Boolean).join(" ") || c.name || c.contactName || "";
+      const reps = [...new Set(db2.sales.filter((x) => x.contactId && x.contactId === e.contactId && x.salesRepName).map((x) => x.salesRepName))];
+      const sale = upsertSaleFromGHL(db2, { date: e.startTime, customerName: name, customerPhone: c.phone || "", customerEmail: c.email || "", contactId: e.contactId || undefined, car: e.title || "", salesRepName: reps.length === 1 ? reps[0] : undefined, baseService: (db2.calendarServiceMap || {})[e.calendarId] || undefined, ghlOpportunityId: e.id, appointmentId: e.id, closedAt: e.dateAdded || undefined, calendarId: e.calendarId });
+      sale.recoveredFromGhl = true; out.recovered++;
+      logAudit(db2, { auth: { label: "Auto (missed appointment sweep)", role: "system" } }, sale, "Recovered from GHL (the booking never reached the tracker)", "", String(sale.date || "").slice(0, 10));
+      hookNote(db2, { route: "recovered", outcome: "recovered a missed appointment from GHL", reason: reps.length === 1 ? `rep taken from this customer's other jobs: ${reps[0]}` : "no rep known for this customer", appt: e.id, customer: sale.customerName || "", car: sale.car || "", saleId: sale.id });
+    });
+    if (out.recovered) autoLinkRedos(db2);
+    db2.sweepLast = { at: out.at, found: out.found, missing: out.missing, recovered: out.recovered, problems: out.problems };
+    saveDB(db2);
+    return out;
+  } finally { sweepBusy = false; }
+}
+app.get("/api/owner/missing-sweep", requireOwner, (req, res) => { const db = loadDB(); res.json({ every: MISSING_SWEEP_MS / 60000, last: db.sweepLast || null, configured: ghlConfigured() }); });
+app.post("/api/owner/missing-sweep", requireOwner, async (req, res) => {
+  try { res.json(await runMissingSweep({ apply: (req.body || {}).apply === true })); } catch (e) { res.status(502).json({ error: e.message }); }
 });
 
 // ---------- One-time back-fill: pull every appointment already sitting on the Redo calendars out of GHL ----------
@@ -6424,6 +6501,7 @@ const server = app.listen(PORT, () => {
   if (PRICE_SWEEP_MS > 0) { setTimeout(() => { try { runTitleSweep(); } catch (e) { console.error("title sweep failed:", e.message); } }, 25 * 1000); setInterval(() => { try { runTitleSweep(); } catch (e) { console.error("title sweep failed:", e.message); } }, PRICE_SWEEP_MS); }
   setTimeout(runAutoMerge, 20 * 1000);                 // duplicates already in the system are cleaned up by themselves, now and every 10 minutes
   setInterval(runAutoMerge, 10 * 60 * 1000);
+  if (MISSING_SWEEP_MS > 0) { setTimeout(() => runMissingSweep().catch((e) => console.error("missed-appointment sweep failed:", e.message)), 120 * 1000); setInterval(() => runMissingSweep().catch((e) => console.error("missed-appointment sweep failed:", e.message)), MISSING_SWEEP_MS); }
   // The full check against GHL used to run only when someone pressed "Check GHL now". It now runs by itself, so a no-show that GHL moved to a new day (which GHL never announces) comes back on its own.
   if (ghlConfigured() && ghlEveryMinutes() > 0) { setTimeout(() => runGhlHeal().catch(() => {}), Math.min(90 * 1000, ghlEveryMinutes() * 60 * 1000)); setInterval(() => runGhlHeal().catch(() => {}), ghlEveryMinutes() * 60 * 1000); }
   // Jobs already in the tracker pick up the price their title carries right away (open, unlocked jobs only; paid and completed
