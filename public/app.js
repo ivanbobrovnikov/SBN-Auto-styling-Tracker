@@ -90,7 +90,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-11-25-sameappt";
+const UI_BUILD = "2026-12-02-redobackfill";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -3452,6 +3452,41 @@ function redoCalendarCard(onChange) {
       el("button", { class: c.isRedo ? "ghost" : "primary", "data-act": c.isRedo ? "redo-cal-off" : "redo-cal-on", style: "font-size:12.5px;padding:6px 12px;white-space:nowrap", text: c.isRedo ? "Turn off" : "This is my Redo calendar", onclick: () => set(c.calendarId, !c.isRedo) }),
     ])));
     box.appendChild(msg);
+    box.appendChild(backfillPart());
+  }
+  // One-time catch-up: pull the appointments already sitting on the shop's Redo calendars out of GHL (tint, coating...). Preview first, then import. Safe to run again: nothing is imported twice.
+  function backfillPart() {
+    const part = el("div", { "data-part": "redo-backfill", style: "margin-top:14px;padding-top:12px;border-top:1px solid var(--line)" }), out = el("div", { style: "font-size:13px;margin-top:8px;white-space:pre-wrap" });
+    part.appendChild(el("div", { style: "font-weight:600;margin-bottom:4px", text: "Pull in redo appointments already in GHL" }));
+    part.appendChild(el("div", { class: "muted", style: "font-size:12.5px;margin-bottom:8px", text: "Tick every Redo calendar (tint, coating...), pick the dates, and press Preview. Nothing changes until you press Import." }));
+    const list = el("div"), today = new Date(), iso = (d) => d.toISOString().slice(0, 10);
+    const from = el("input", { type: "date", value: iso(new Date(today.getTime() - 365 * 86400000)), "data-field": "bf-from" }), to = el("input", { type: "date", value: iso(new Date(today.getTime() + 120 * 86400000)), "data-field": "bf-to" });
+    let cals = [];
+    const chosen = () => cals.filter((c) => c.box.checked).map((c) => c.id);
+    async function run(apply) {
+      const ids = chosen(); if (!ids.length) { out.style.color = "var(--red)"; out.textContent = "Tick at least one calendar."; return; }
+      out.style.color = "var(--sub)"; out.textContent = apply ? "Importing. This can take a minute..." : "Looking in GHL...";
+      try {
+        const r = await api("/api/owner/ghl-redo-backfill", { method: "POST", body: JSON.stringify({ calendarIds: ids, from: from.value, to: to.value, apply }) });
+        const s = r.summary;
+        out.style.color = "var(--green)";
+        out.textContent = apply ? `Imported ${r.imported}. (${s.alreadyThere} were already here, ${s.cancelled} cancelled ones skipped.) ${r.needsLinking} still need linking to the original job in the Redos screen.`
+          : `Found ${s.found} appointments: ${s.toImport} would be imported, ${s.alreadyThere} already here, ${s.cancelled} cancelled (skipped).` + (s.toImport ? "  Press Import to add them." : "");
+        if (apply && onChange) onChange();
+      } catch (e) { out.style.color = "var(--red)"; out.textContent = e.message || "That didn't work."; }
+    }
+    api("/api/owner/ghl-calendars").then((d) => {
+      cals = (d.calendars || []).map((c) => ({ id: c.id, box: el("input", { type: "checkbox", checked: /redo/i.test(c.name || "") ? true : undefined }) , name: c.name }));
+      cals.forEach((c) => list.appendChild(el("label", { style: "display:flex;gap:8px;align-items:center;padding:3px 0;font-size:14px" }, [c.box, el("span", { text: c.name || c.id })])));
+    }).catch((e) => list.appendChild(el("div", { class: "muted", style: "font-size:12.5px", text: (e && e.message) || "Couldn't read the GHL calendars." })));
+    part.appendChild(list);
+    part.appendChild(el("div", { style: "display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap" }, [el("span", { class: "muted", style: "font-size:12.5px", text: "From" }), from, el("span", { class: "muted", style: "font-size:12.5px", text: "to" }), to]));
+    part.appendChild(el("div", { style: "display:flex;gap:8px;margin-top:10px" }, [
+      el("button", { class: "ghost", "data-act": "redo-backfill-preview", style: "font-size:12.5px;padding:6px 12px", text: "Preview", onclick: () => run(false) }),
+      el("button", { class: "primary", "data-act": "redo-backfill-import", style: "font-size:12.5px;padding:6px 12px", text: "Import", onclick: () => run(true) }),
+    ]));
+    part.appendChild(out);
+    return part;
   }
   draw().catch(() => box.remove()); return box;
 }

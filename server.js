@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-11-25-sameappt";
+const BUILD = "2026-12-02-redobackfill";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5295,6 +5295,83 @@ app.post("/api/owner/redo-calendars", requireOwner, (req, res) => {
   existing.forEach((s) => { if (applyRedoRules(db, s, { force: true })) flagged++; });
   autoLinkRedos(db);
   saveDB(db); res.json({ ok: true, isRedo: true, flagged, linked: redoList(db).length - before });
+});
+
+// ---------- One-time back-fill: pull every appointment already sitting on the Redo calendars out of GHL ----------
+// GET  /api/owner/ghl-calendars                       lists this location's GHL calendars (id + name) so the Redo ones can be picked
+// POST /api/owner/ghl-redo-backfill {calendarIds, from, to, apply}   default is a PREVIEW (changes nothing); apply:true imports.
+// Safe to run twice: an appointment already in the tracker (matched by its GHL id) is skipped, cancelled ones are skipped, and nothing is ever deleted.
+app.get("/api/owner/ghl-calendars", requireOwner, async (req, res) => {
+  if (!ghlConfigured()) return res.status(400).json({ error: "This shop has no GHL link yet (GHL_API_TOKEN and GHL_LOCATION_ID)." });
+  try {
+    const r = await fetch(`${GHL_API_BASE}/calendars/?locationId=${encodeURIComponent(GHL_LOCATION_ID)}`, { headers: { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-04-15", Accept: "application/json" }, signal: AbortSignal.timeout(15000) });
+    const b = await r.json().catch(() => null);
+    if (!r.ok || !b) return res.status(502).json({ error: `GHL said ${r.status}.`, detail: b });
+    const set = redoCalendarSet(loadDB());
+    res.json({ calendars: (b.calendars || []).map((c) => ({ id: c.id, name: c.name, isRedo: set.has(String(c.id)) })) });
+  } catch (e) { res.status(502).json({ error: "Couldn't reach GHL: " + e.message }); }
+});
+app.post("/api/owner/ghl-redo-backfill", requireOwner, async (req, res) => {
+  if (!ghlConfigured()) return res.status(400).json({ error: "This shop has no GHL link yet (GHL_API_TOKEN and GHL_LOCATION_ID)." });
+  const body = req.body || {}, apply = body.apply === true;
+  const ids = [...new Set((Array.isArray(body.calendarIds) ? body.calendarIds : String(body.calendarIds || "").split(",")).map((x) => String(x).trim()).filter(Boolean))];
+  if (!ids.length) return res.status(400).json({ error: "Give the Redo calendar id(s) (see /api/owner/ghl-calendars)." });
+  const from = Date.parse(body.from || ""), to = Date.parse(body.to || "");
+  if (isNaN(from) || isNaN(to) || to <= from) return res.status(400).json({ error: "Give a from and a to date, like 2026-01-01 and 2026-12-31." });
+  if (to - from > 800 * 86400000) return res.status(400).json({ error: "Pick a range under about 2 years." });
+  const headers = { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-04-15", Accept: "application/json" };
+  const events = [], problems = [];
+  const STEP = 28 * 86400000;                                         // GHL limits one read to about a month
+  for (const calId of ids) {
+    for (let t = from; t < to; t += STEP) {
+      const end = Math.min(t + STEP, to);
+      try {
+        const r = await fetch(`${GHL_API_BASE}/calendars/events?locationId=${encodeURIComponent(GHL_LOCATION_ID)}&calendarId=${encodeURIComponent(calId)}&startTime=${t}&endTime=${end}`, { headers, signal: AbortSignal.timeout(20000) });
+        const b = await r.json().catch(() => null);
+        if (!r.ok || !b) { problems.push(`${calId}: GHL said ${r.status} for ${new Date(t).toISOString().slice(0, 10)}`); continue; }
+        (b.events || []).forEach((e) => events.push({ ...e, calendarId: e.calendarId || calId }));
+      } catch (e) { problems.push(`${calId}: ${e.message}`); }
+      await new Promise((ok) => setTimeout(ok, 150));
+    }
+  }
+  if (problems.length) return res.status(502).json({ error: "GHL didn't answer cleanly, so nothing was imported.", problems: problems.slice(0, 10) });   // never import half a list
+  const seenIds = new Set(), uniq = events.filter((e) => e.id && !seenIds.has(e.id) && seenIds.add(e.id));
+  const db = loadDB();
+  const have = new Set();
+  db.sales.forEach((s) => { [s.ghlOpportunityId, s.ghlAppointmentId].filter(Boolean).forEach((x) => have.add(String(x).split("~")[0])); });
+  const rows = uniq.map((e) => {
+    const cancelled = evCancelled(e), dup = have.has(String(e.id));
+    return { id: e.id, calendarId: e.calendarId, contactId: e.contactId || "", title: e.title || "", start: e.startTime || "", ghlStatus: e.appointmentStatus || e.status || "", action: cancelled ? "skip (cancelled)" : dup ? "skip (already in tracker)" : "import" };
+  });
+  const todo = rows.filter((r) => r.action === "import");
+  const summary = { found: rows.length, toImport: todo.length, alreadyThere: rows.filter((r) => r.action.includes("already")).length, cancelled: rows.filter((r) => r.action.includes("cancelled")).length };
+  if (!apply) return res.json({ preview: true, summary, sample: todo.slice(0, 15), note: "Nothing was changed. Send apply:true to import." });
+  // Names and phones aren't on the event: read each customer once.
+  const contacts = {};
+  for (const cid of [...new Set(todo.map((r) => r.contactId).filter(Boolean))]) {
+    try {
+      const r = await fetch(`${GHL_API_BASE}/contacts/${cid}`, { headers: { ...headers, Version: "2021-07-28" }, signal: AbortSignal.timeout(10000) });
+      const b = await r.json().catch(() => null); if (r.ok && b && b.contact) contacts[cid] = b.contact;
+    } catch (e) { /* the job is still imported, just without a name */ }
+    await new Promise((ok) => setTimeout(ok, 120));
+  }
+  const db2 = loadDB();                                                // reload: nothing awaited between this and the save
+  db2.redoCalendarIds = (db2.redoCalendarIds || []).map(String);
+  ids.forEach((id) => { if (!db2.redoCalendarIds.includes(id)) db2.redoCalendarIds.push(id); });
+  let imported = 0;
+  todo.forEach((r) => {
+    const e = uniq.find((x) => x.id === r.id), c = contacts[r.contactId] || {};
+    const name = [c.firstName, c.lastName].filter(Boolean).join(" ") || c.name || c.contactName || "";
+    const sale = upsertSaleFromGHL(db2, { date: e.startTime, customerName: name, customerPhone: c.phone || "", customerEmail: c.email || "", contactId: r.contactId || undefined, car: e.title || "", baseService: (db2.calendarServiceMap || {})[e.calendarId] || undefined, basePrice: 0, ghlOpportunityId: e.id, appointmentId: e.id, closedAt: e.dateAdded || undefined, calendarId: e.calendarId });
+    applyRedoRules(db2, sale, { force: true });
+    const st = String(e.appointmentStatus || e.status || "").toLowerCase();
+    if (/no.?show/.test(st) && sale.status === "pending") sale.status = "no_show";
+    else if (/showed|completed/.test(st) && sale.status === "pending") sale.status = "arrived";
+    sale.importedFromGhlBackfill = true; imported++;
+  });
+  autoLinkRedos(db2);
+  saveDB(db2);
+  res.json({ ok: true, summary, imported, needsLinking: db2.sales.filter((s) => s.importedFromGhlBackfill && s.isRedo && !redoList(db2).some((x) => x.redoSaleId === s.id)).length });
 });
 
 app.get("/api/manager/redos", requireManager, (req, res) => {
