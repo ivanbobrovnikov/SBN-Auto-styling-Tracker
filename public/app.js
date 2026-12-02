@@ -90,7 +90,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-02-latebooking";
+const UI_BUILD = "2026-12-02-verifyhooks";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -5220,6 +5220,14 @@ function renderHookLog(content) {
   box.appendChild(el("div", { class: "muted", style: "margin-bottom:8px", text: "WHAT THE SHOP RECEIVED FROM GHL (LAST 200)" }));
   box.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-bottom:10px", text: "Every booking, cancel, unconfirm and delete GHL sends, and what the shop did with it. Red means it was turned away and is NOT in the tracker. If a booking isn't here at all, it never reached the shop: check the workflow's execution log in GHL." }));
   box.appendChild(el("div", { style: "display:flex;gap:8px;margin-bottom:6px" }, [el("button", { class: "ghost", "data-act": "hook-refresh", text: "Refresh", onclick: load }), el("button", { class: "ghost", "data-act": "hook-clear", text: "Clear", onclick: async () => { await api("/api/owner/hook-log/clear", { method: "POST" }); load(); } })]));
+  // "Where did it go?": type a customer, car or id and see everything the shop received, removed, merged or changed for it.
+  const q = el("input", { type: "text", placeholder: "Customer, car or appointment id", "data-field": "where-q", style: "flex:1;min-width:0" }), found = el("div", { "data-part": "where-out", style: "margin-bottom:10px" });
+  const go = async () => { found.innerHTML = ""; let r; try { r = await api("/api/owner/where-did-it-go?q=" + encodeURIComponent(q.value)); } catch (e) { found.appendChild(el("div", { class: "muted", style: "font-size:12.5px;color:var(--red)", text: e.message })); return; }
+    if (!r.entries.length) { found.appendChild(el("div", { class: "muted", style: "font-size:12.5px", text: "Nothing at all for that. If it was booked, the booking never reached the shop." })); return; }
+    r.entries.forEach((e) => found.appendChild(el("div", { "data-part": "where-row", style: "padding:6px 0;border-top:1px solid var(--border);font-size:12.5px" }, [el("div", { style: "font-weight:600;color:" + (e.kind === "REMOVED" ? "var(--red)" : "var(--text)"), text: `${e.kind} \u00B7 ${when(e.at)}` }), el("div", { class: "muted", text: e.text })]))); };
+  box.appendChild(el("div", { style: "display:flex;gap:8px;margin-bottom:8px" }, [q, el("button", { class: "primary", "data-act": "where-go", text: "Where did it go?", onclick: go })]));
+  q.addEventListener("keydown", (ev) => { if (ev.key === "Enter") go(); });
+  box.appendChild(found);
   box.appendChild(list); content.appendChild(box); load();
 }
 // A red warning at the top of the Dashboard when the shop turned GHL messages away in the last 24 hours: those jobs are not in the tracker.

@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-02-latebooking";
+const BUILD = "2026-12-02-verifyhooks";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -694,8 +694,11 @@ function isSeparateAppointmentRule(existing, incomingIso, incomingTitle, incomin
 // A short, plain record of every message GHL sent the shop and what the shop did with it (newest first, the last 200), so a booking that "never showed up" can be traced in seconds.
 let lastUpsertNote = { isNew: false, revived: false };
 // Ids of appointments that were removed ON PURPOSE in the tracker (deleted, merged into another job): the missed-appointment sweep must never bring those back.
-function tombstone(db, sale) {
+function tombstone(db, sale, how) {
   if (!sale) return; db.ghlIgnored = db.ghlIgnored || [];
+  db.removedLog = db.removedLog || [];                     // the trail for "where did it go?": every job that was taken out of the tracker, how, and when
+  db.removedLog.unshift({ at: new Date().toISOString(), how: how || "removed", customer: sale.customerName || "", car: sale.car || "", date: sale.date || "", status: sale.status || "pending", appt: sale.ghlOpportunityId || "", contactId: sale.contactId || "", rep: sale.salesRepName || "" });
+  if (db.removedLog.length > 600) db.removedLog.length = 600;
   [sale.ghlOpportunityId, sale.ghlAppointmentId].filter(Boolean).map((x) => String(x).split("~")[0]).forEach((id) => { if (!db.ghlIgnored.includes(id)) db.ghlIgnored.push(id); });
   if (db.ghlIgnored.length > 4000) db.ghlIgnored = db.ghlIgnored.slice(-4000);
 }
@@ -1893,15 +1896,29 @@ function resolveGhlTarget(db, body, endpoint, req) {
 // a job that already exists (matched by ghlOpportunityId); it never creates a new one.
 // If the appointment was cancelled before it ever hit "Confirmed," there's nothing in the
 // tracker to cancel, and this quietly does nothing rather than creating a phantom job.
-app.post("/api/webhook/ghl/cancel", (req, res) => {
+// GHL can fire its cancel / unconfirm / delete workflow when a person merely EDITS an appointment. So before the tracker acts, it asks GHL what the appointment is right now.
+// "live" = GHL still has it and it is not cancelled; "cancelled" = GHL has it, cancelled; "gone" = GHL no longer has it; "unknown" = GHL could not be read (or is not linked).
+async function ghlVerify(sale, payload, req) {
+  if (!ghlConfigured() || !sale) return { state: "unknown" };
+  const alt = ghlAltIds(req && req.body, payload), contactId = sale.contactId || alt.contactId;
+  if (!contactId) return { state: "unknown" };
+  const events = await ghlEventsFor(contactId); if (!events) return { state: "unknown" };
+  const ids = new Set([sale.ghlOpportunityId, sale.ghlAppointmentId, payload && payload.ghlOpportunityId, ...(alt.appts || [])].filter(Boolean).map((x) => String(x).split("~")[0]));
+  const ev = events.find((e) => ids.has(String(e.id)));
+  if (!ev) return { state: "gone" };
+  return evCancelled(ev) ? { state: "cancelled", status: ev.appointmentStatus || ev.status } : { state: "live", status: String(ev.appointmentStatus || ev.status || "").toLowerCase() };
+}
+app.post("/api/webhook/ghl/cancel", async (req, res) => {
   if (req.query.secret !== WEBHOOK_SECRET) return badHookSecret(res, "cancelled");
-  const db = loadDB();
   const payload = ghlPayload(req.body);
+  const pre = resolveGhlTarget(loadDB(), payload, "cancel", req), verdict = pre.sale ? await ghlVerify(pre.sale, payload, req) : { state: "unknown" };
+  const db = loadDB();
   if (!payload.ghlOpportunityId && !ghlAltIds(req.body, payload).hasId) { hookNote(db, { route: "cancelled", outcome: "refused", reason: "no opportunity ID in what GHL sent" }); saveDB(db); return res.status(400).json({ error: "ghlOpportunityId is required." }); }
   const target = resolveGhlTarget(db, payload, "cancel", req);
   if (target.ambiguous) { hookNote(db, { route: "cancelled", outcome: "not applied", reason: "could not tell which job (more than one match)", appt: seenId(payload, req) }); saveDB(db); return res.json({ ok: true, found: true, ambiguous: true }); }
   const sale = target.sale;
   if (!sale) { hookNote(db, { route: "cancelled", outcome: "not found", reason: notFoundReason(target, req, payload), appt: seenId(payload, req), contactId: ghlAltIds(req.body, payload).contactId }); saveDB(db); return res.json({ ok: true, found: false }); }
+  if (verdict.state === "live") { hookNote(db, { route: "cancelled", outcome: "ignored", reason: `GHL still shows this appointment as ${verdict.status || "active"}, not cancelled (the workflow fired on an edit): nothing changed`, appt: seenId(payload, req), customer: sale.customerName || "", car: sale.car || "", saleId: sale.id }); saveDB(db); return res.json({ ok: true, found: true, ignored: true }); }
   const wasCancelled = sale.status === "cancelled";
   if (!wasCancelled) sale.preCancelStatus = sale.status || "pending";       // remembered, so confirming it again in GHL puts it back as it was
   delete sale.cancelledManually;                                            // this cancel came from GHL, not from a person tapping Cancel
@@ -1916,15 +1933,17 @@ app.post("/api/webhook/ghl/cancel", (req, res) => {
 // Unconfirmed — a real, distinct appointment status in GHL, separate from Cancelled. This
 // means the customer hasn't confirmed they're still coming, not that they've definitely
 // cancelled — worth flagging for follow-up, but not treated as dead the way a cancellation is.
-app.post("/api/webhook/ghl/unconfirm", (req, res) => {
+app.post("/api/webhook/ghl/unconfirm", async (req, res) => {
   if (req.query.secret !== WEBHOOK_SECRET) return badHookSecret(res, "unconfirmed");
-  const db = loadDB();
   const payload = ghlPayload(req.body);
+  const pre = resolveGhlTarget(loadDB(), payload, "unconfirm", req), verdict = pre.sale ? await ghlVerify(pre.sale, payload, req) : { state: "unknown" };
+  const db = loadDB();
   if (!payload.ghlOpportunityId && !ghlAltIds(req.body, payload).hasId) { hookNote(db, { route: "unconfirmed", outcome: "refused", reason: "no opportunity ID in what GHL sent" }); saveDB(db); return res.status(400).json({ error: "ghlOpportunityId is required." }); }
   const target = resolveGhlTarget(db, payload, "unconfirm", req);
   if (target.ambiguous) { hookNote(db, { route: "unconfirmed", outcome: "not applied", reason: "could not tell which job (more than one match)", appt: seenId(payload, req) }); saveDB(db); return res.json({ ok: true, found: true, ambiguous: true }); }
   const sale = target.sale;
   if (!sale) { hookNote(db, { route: "unconfirmed", outcome: "not found", reason: notFoundReason(target, req, payload), appt: seenId(payload, req), contactId: ghlAltIds(req.body, payload).contactId }); saveDB(db); return res.json({ ok: true, found: false }); }
+  if (verdict.state === "live" && /confirmed|showed|completed/.test(verdict.status || "")) { hookNote(db, { route: "unconfirmed", outcome: "ignored", reason: `GHL shows this appointment as ${verdict.status}, not unconfirmed (the workflow fired on an edit): nothing changed`, appt: seenId(payload, req), customer: sale.customerName || "", car: sale.car || "", saleId: sale.id }); saveDB(db); return res.json({ ok: true, found: true, ignored: true }); }
   if (sale.status !== "unconfirmed") sale.endedAt = new Date().toISOString();
   sale.status = "unconfirmed";
   hookNote(db, { route: "unconfirmed", outcome: "marked unconfirmed", reason: target.via ? `matched by ${target.via}: the ID in the workflow didn't match the booking's` : undefined, appt: seenId(payload, req), customer: sale.customerName || "", car: sale.car || "", saleId: sale.id });
@@ -1936,15 +1955,22 @@ app.post("/api/webhook/ghl/unconfirm", (req, res) => {
 // gets deleted in GHL (not just marked cancelled), the job disappears from the tracker
 // entirely rather than sticking around labeled "Cancelled." Matched by ghlOpportunityId,
 // same as cancel — if nothing matches, this quietly does nothing.
-app.post("/api/webhook/ghl/delete", (req, res) => {
+app.post("/api/webhook/ghl/delete", async (req, res) => {
   if (req.query.secret !== WEBHOOK_SECRET) return badHookSecret(res, "deleted");
-  const db = loadDB();
   const payload = ghlPayload(req.body);
+  const pre = resolveGhlTarget(loadDB(), payload, "delete", req), verdict = pre.sale ? await ghlVerify(pre.sale, payload, req) : { state: "unknown" };
+  const db = loadDB();
   if (!payload.ghlOpportunityId && !ghlAltIds(req.body, payload).hasId) { hookNote(db, { route: "deleted", outcome: "refused", reason: "no opportunity ID in what GHL sent" }); saveDB(db); return res.status(400).json({ error: "ghlOpportunityId is required." }); }
   const target = resolveGhlTarget(db, payload, "delete", req);
   if (target.ambiguous) { hookNote(db, { route: "deleted", outcome: "not applied", reason: "could not tell which job (more than one match)", appt: seenId(payload, req) }); saveDB(db); return res.json({ ok: true, found: true, ambiguous: true }); }
+  // A delete only removes the job when GHL really no longer has the appointment. GHL still has it = the workflow fired on an edit: nothing is removed. GHL could not be read = the job is marked cancelled instead of erased (confirming it again brings it back).
+  if (target.sale && verdict.state === "live") { hookNote(db, { route: "deleted", outcome: "ignored", reason: "GHL still has this appointment (the workflow fired on an edit): nothing was removed", appt: seenId(payload, req), customer: target.sale.customerName || "", car: target.sale.car || "", saleId: target.sale.id }); saveDB(db); return res.json({ ok: true, found: true, ignored: true }); }
+  if (target.sale && (verdict.state === "unknown" && ghlConfigured() || verdict.state === "cancelled")) {
+    const sale = target.sale; if (sale.status !== "cancelled") { sale.preCancelStatus = sale.status || "pending"; sale.endedAt = new Date().toISOString(); } delete sale.cancelledManually; sale.status = "cancelled";
+    hookNote(db, { route: "deleted", outcome: "cancelled instead of deleted", reason: verdict.state === "cancelled" ? "GHL still lists it, as cancelled" : "couldn't confirm with GHL that it is gone, so the job was kept and marked cancelled", appt: seenId(payload, req), customer: sale.customerName || "", car: sale.car || "", saleId: sale.id }); saveDB(db); return res.json({ ok: true, found: true, saleId: sale.id });
+  }
   const before = db.sales.length, gone = target.sale;
-  if (target.sale) { tombstone(db, target.sale); db.sales = db.sales.filter((s) => s !== target.sale); }
+  if (target.sale) { tombstone(db, target.sale, "deleted by GHL (delete workflow), and GHL confirmed it is gone"); db.sales = db.sales.filter((s) => s !== target.sale); }
   const found = db.sales.length < before;
   hookNote(db, found ? { route: "deleted", outcome: "deleted the job", reason: target.via ? `matched by ${target.via}: the ID in the workflow didn't match the booking's` : undefined, appt: seenId(payload, req), customer: gone.customerName || "", car: gone.car || "" } : { route: "deleted", outcome: "not found", reason: notFoundReason(target, req, payload), appt: seenId(payload, req), contactId: ghlAltIds(req.body, payload).contactId });
   saveDB(db);
@@ -1967,6 +1993,16 @@ app.post("/api/webhook/ghl/debug", (req, res) => {
 app.get("/api/owner/debug-log", requireOwner, (req, res) => {
   const db = loadDB();
   res.json(db.debugLog || []);
+});
+// "Where did it go?": everything the shop knows about one customer, car or appointment id: what it received, what it removed, merged or changed.
+app.get("/api/owner/where-did-it-go", requireOwner, (req, res) => {
+  const q = String(req.query.q || "").trim().toLowerCase(); if (q.length < 2) return res.status(400).json({ error: "Type at least 2 letters of the customer, car or appointment id." });
+  const db = loadDB(), has = (...xs) => xs.some((x) => String(x || "").toLowerCase().includes(q));
+  const jobs = db.sales.filter((s) => has(s.customerName, s.car, s.ghlOpportunityId, s.ghlAppointmentId, s.contactId)).slice(0, 15).map((s) => ({ kind: "job still here", at: s.date, text: `${s.customerName || "?"} \u00B7 ${s.car || ""} \u00B7 ${s.status || "pending"} \u00B7 appt ${String(s.date || "").slice(0, 16).replace("T", " ")} UTC` }));
+  const removed = (db.removedLog || []).filter((r) => has(r.customer, r.car, r.appt, r.contactId)).map((r) => ({ kind: "REMOVED", at: r.at, text: `${r.customer || "?"} \u00B7 ${r.car} \u00B7 ${r.how}` }));
+  const hooks = (db.hookLog || []).filter((h) => has(h.customer, h.car, h.appt, h.apptId, h.contactId)).map((h) => ({ kind: "GHL sent: " + h.route, at: h.at, text: `${h.outcome}${h.reason ? " \u00B7 " + h.reason : ""}` }));
+  const audit = (db.auditLog || []).filter((a) => has(a.car, a.newValue, a.oldValue, a.field) && /Merged|Recovered|Closed At|Status|Cancel|Date/i.test(a.field || "")).slice(0, 30).map((a) => ({ kind: "changed: " + a.field, at: a.timestamp, text: `${a.car || ""} \u00B7 ${String(a.oldValue || "").slice(0, 40)} \u2192 ${String(a.newValue || "").slice(0, 40)} \u00B7 by ${a.actor}` }));
+  res.json({ entries: [...removed, ...hooks, ...audit, ...jobs].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 80) });
 });
 app.get("/api/owner/hook-log", requireOwner, (req, res) => { res.set("Cache-Control", "no-store"); res.json({ entries: loadDB().hookLog || [] }); });
 app.post("/api/owner/hook-log/clear", requireOwner, (req, res) => { const db = loadDB(); db.hookLog = []; saveDB(db); res.json({ ok: true }); });
@@ -2034,7 +2070,7 @@ app.post("/api/sales", requireManager, (req, res) => {
 
 app.delete("/api/sales/:id", requireManager, (req, res) => {
   const db = loadDB();
-  tombstone(db, db.sales.find((s) => s.id === req.params.id));
+  tombstone(db, db.sales.find((s) => s.id === req.params.id), "deleted by a person in the tracker");
   db.sales = db.sales.filter((s) => s.id !== req.params.id);
   // Cash that was auto-logged from this job's payment has nothing left to point at once the
   // job is gone - leaving it would overstate cash on hand with money nobody can trace.
@@ -3156,7 +3192,7 @@ function mergeJobPair(db, req, liveId, earlierId, opts) {
   }
   db.tips.forEach((t) => { if (t.saleId === live.id) t.saleId = earlier.id; });
   db.cashEntries.forEach((c) => { if (c.autoFromJob && c.saleId === live.id) c.saleId = earlier.id; });
-  tombstone(db, live);        // its appointment is now part of the earlier job: the sweep must not bring it back as a new one
+  tombstone(db, live, "merged into another job (same appointment)");        // its appointment is now part of the earlier job: the sweep must not bring it back as a new one
   db.sales = db.sales.filter((s) => s.id !== live.id);
   logAudit(db, req, earlier, (opts && opts.label) || "Merged back (it was a reschedule)", fromDate.slice(0, 10), earlier.date.slice(0, 10));
   return { ok: true, id: earlier.id };
@@ -4934,7 +4970,7 @@ app.post("/api/owner/dedupe-contacts", requireOwner, (req, res) => {
 
   if (!dryRun) {
     const removeIds = new Set(plan.flatMap((p) => p.remove.map((r) => r.id)));
-    db.sales.filter((s) => removeIds.has(s.id)).forEach((s) => tombstone(db, s));
+    db.sales.filter((s) => removeIds.has(s.id)).forEach((s) => tombstone(db, s, "merged as a duplicate"));
     db.sales = db.sales.filter((s) => !removeIds.has(s.id));
     saveDB(db);
   }
@@ -5653,6 +5689,14 @@ function reconcileContact(db, contactId, events) {
       if (!isNaN(made) && !isNaN(was) && was - made > 15 * 60000 && made <= Date.now()) {
         const before = j.closedAt; j.closedAt = new Date(made).toISOString(); j.closedAtSource = "ghl-created"; j.closedAtFromGhl = true; j.closedAtCheck = false;
         note(j, "Closed At (when GHL created the appointment)", before, j.closedAt); out.closes++;
+      }
+    }
+    // A close time GHL SENT that is on a different day from when GHL says the appointment was made is never silently changed (a deal can be booked one day and closed with its deposit the next), but it is flagged for a look.
+    if (j.closedAtSource === "ghl" && !j.closedAtCheck && !j.closedAtFromGhl && ev.dateAdded) {
+      const made = Date.parse(ev.dateAdded), was = Date.parse(j.closedAt);
+      if (!isNaN(made) && !isNaN(was) && was - made > 15 * 60000 && EASTERN_DAY_FMT.format(new Date(made)) !== EASTERN_DAY_FMT.format(new Date(was))) {
+        j.closedAtCheck = true; j.closedAtFromGhl = true;
+        note(j, "Closed At (please check)", j.closedAt, `GHL made this appointment ${new Date(made).toISOString()}, but the close time sent is later`); out.closes++;
       }
     }
     if (!open(j)) return;                                                         // the time and the calendar only move for a job that has not been worked
