@@ -90,7 +90,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-02-redopeople";
+const UI_BUILD = "2026-12-02-redolayout";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -3539,14 +3539,6 @@ async function renderRedos(content) {
       el("div", { class: "metric" }, [el("div", { class: "metric-label", text: "Redo rate" }), el("div", { class: "metric-value mono", text: t.rate == null ? "\u2014" : t.rate + "%" })]),
       el("div", { class: "metric" }, [el("div", { class: "metric-label", text: "Not the tech's fault" }), el("div", { class: "metric-value mono", text: String(t.notTechFault) })]),
     ]));
-    if (d.needsLinking.length) body.appendChild(el("div", { class: "cneeds", "data-part": "needs-linking" }, [el("div", { class: "cgroup" }, [
-      el("div", { style: "padding:10px 14px;font-weight:500", text: `Needs linking (${d.needsLinking.length})` }),
-      el("div", { class: "muted", style: "padding:0 14px 6px;font-size:12.5px", text: "These redo appointments aren't tied to the original job yet, so nobody is counted. Pick the job it came from." }),
-      el("div", { class: "cgroup-body" }, d.needsLinking.map((n) => { const slot = el("div", { "data-part": "finder-slot" }); return el("div", { class: "crow", "data-part": "link-row" }, [el("div", { style: "flex:1;min-width:0" }, [
-        el("div", { style: "font-size:14px;overflow-wrap:anywhere", text: `${n.car}${n.customerName ? " \u00B7 " + n.customerName : ""}` }), el("div", { class: "muted", style: "font-size:11.5px", text: `Redo booked for ${n.date}` }),
-        el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:6px" }, [...n.candidates.map((c) => el("button", { class: "ghost", "data-act": "pick-original", style: "font-size:12px;min-height:34px;padding:5px 11px", text: `${c.car.slice(0, 38)} \u00B7 ${c.date} \u00B7 ${c.people || "no tech"}`, onclick: run(() => api(`/api/manager/jobs/${c.id}/redo`, { method: "POST", body: JSON.stringify({ reason: "Not set yet", redoSaleId: n.saleId }) })) })),
-          el("button", { class: "ghost", "data-act": "find-original", style: "font-size:12px;min-height:34px;padding:5px 11px", text: "Find another job\u2026", onclick: () => { if (slot.firstChild) { slot.innerHTML = ""; return; } slot.appendChild(redoFinder(n, reload)); } }),
-          el("button", { class: "ghost", "data-act": "dismiss-redo", style: "font-size:12px;min-height:34px;padding:5px 11px", text: "No original job", onclick: run(() => api("/api/manager/redos/dismiss", { method: "POST", body: JSON.stringify({ saleId: n.saleId }) })) })]), slot])]); }))])]));
     body.appendChild(el("div", { class: "seg2", role: "tablist" }, [["people", "Who gets the most"], ["recent", "Every redo"], ["reasons", "Why"]].map(([k, l]) => el("button", { class: "tab-btn" + (view === k ? " active" : ""), "data-view": k, role: "tab", onclick: () => { view = k; draw(); }, text: l }))));
     if (view === "people") {
       if (!d.people.length) body.appendChild(el("div", { class: "muted", style: "padding:10px 0", text: "No cars or redos in this period." }));
@@ -3568,10 +3560,19 @@ async function renderRedos(content) {
       const max = Math.max(1, ...d.reasons.map((r) => r.count));
       d.reasons.forEach((r) => body.appendChild(el("div", { class: "cgroup", "data-part": "reason" }, [el("div", { class: "cgroup-head", style: "cursor:default" }, [el("span", { class: "cg-main" }, [el("span", { class: "cg-title", text: r.reason }), el("span", { class: "cg-sub", text: `${Math.round((r.count / Math.max(1, d.totals.redos)) * 100)}% of redos` })]), el("span", { class: "mono cg-total", text: String(r.count) })]), el("div", { class: "cbar" }, [el("div", { style: `width:${Math.max(3, (r.count / max) * 100)}%` })])])));
     }
+    const needsEl = !d.needsLinking.length ? null : (el("div", { class: "cneeds", "data-part": "needs-linking" }, [el("div", { class: "cgroup" }, [
+      el("div", { style: "padding:10px 14px;font-weight:500", text: `Needs linking (${d.needsLinking.length})` }),
+      el("div", { class: "muted", style: "padding:0 14px 6px;font-size:12.5px", text: "These redo appointments aren't tied to the original job yet, so nobody is counted. Pick the job it came from." }),
+      el("div", { class: "cgroup-body" }, d.needsLinking.map((n) => { const slot = el("div", { "data-part": "finder-slot" }); return el("div", { class: "crow", "data-part": "link-row" }, [el("div", { style: "flex:1;min-width:0" }, [
+        el("div", { style: "font-size:14px;overflow-wrap:anywhere", text: `${n.car}${n.customerName ? " \u00B7 " + n.customerName : ""}` }), el("div", { class: "muted", style: "font-size:11.5px", text: `Redo booked for ${n.date}` }),
+        el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:6px" }, [...n.candidates.map((c) => el("button", { class: "ghost", "data-act": "pick-original", style: "font-size:12px;min-height:34px;padding:5px 11px", text: `${c.car.slice(0, 38)} \u00B7 ${c.date} \u00B7 ${c.people || "no tech"}`, onclick: run(() => api(`/api/manager/jobs/${c.id}/redo`, { method: "POST", body: JSON.stringify({ reason: "Not set yet", redoSaleId: n.saleId }) })) })),
+          el("button", { class: "ghost", "data-act": "find-original", style: "font-size:12px;min-height:34px;padding:5px 11px", text: "Find another job\u2026", onclick: () => { if (slot.firstChild) { slot.innerHTML = ""; return; } slot.appendChild(redoFinder(n, reload)); } }),
+          el("button", { class: "ghost", "data-act": "dismiss-redo", style: "font-size:12px;min-height:34px;padding:5px 11px", text: "No original job", onclick: run(() => api("/api/manager/redos/dismiss", { method: "POST", body: JSON.stringify({ saleId: n.saleId }) })) })]), slot])]); }))])]));
+    if (needsEl) body.appendChild(needsEl);
   }
   content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:8px", text: "A redo counts against the techs who worked the original car. Log one from the car's appointment: open the job and press \"Car came back for a redo\"." }));
-  if (session.role === "owner") content.appendChild(redoCalendarCard(() => reload()));
   content.appendChild(picker.el); content.appendChild(body);
+  if (session.role === "owner") content.appendChild(redoCalendarCard(() => reload()));      // the Redo calendar picker and the GHL import sit at the bottom; the techs' numbers come first
   await load();
 }
 
