@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-02-missedsweep";
+const BUILD = "2026-12-02-latebooking";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5134,7 +5134,7 @@ async function runTitleSync() {
           updated++;
         }
       }
-      const mirrored = reconcileContact(db, contactId, events); updated += mirrored.titles + mirrored.times + mirrored.calendars + mirrored.merged; if (mirrored.seen) updated += 0, db.__mirrorSeen = true;
+      const mirrored = reconcileContact(db, contactId, events); updated += mirrored.titles + mirrored.times + mirrored.calendars + mirrored.merged + mirrored.closes; if (mirrored.seen) updated += 0, db.__mirrorSeen = true;
       await new Promise((r) => setTimeout(r, 200)); // same pacing as the bulk import - stays well under GHL's rate limits
     } catch (e) {
       // one bad lookup shouldn't stop the whole run - just skip it and keep going
@@ -5617,7 +5617,7 @@ async function ghlEventsFor(contactId) {
 const evCancelled = (e) => /cancel|invalid|deleted/i.test(String(e.appointmentStatus || e.status || ""));
 const evStartMs = (e) => { const iso = normalizeDate(e.startTime); return iso ? Date.parse(iso) : NaN; };
 function reconcileContact(db, contactId, events) {
-  const out = { titles: 0, times: 0, calendars: 0, merged: 0, seen: 0, revived: 0, mergedNames: [], revivedNames: [] };
+  const out = { titles: 0, times: 0, calendars: 0, merged: 0, seen: 0, revived: 0, closes: 0, mergedNames: [], revivedNames: [] };
   if (!events || !events.length) return out;
   const byId = new Map(events.filter((e) => e.id).map((e) => [e.id, e]));
   const mine = () => db.sales.filter((s) => s.contactId === contactId && !s.isRedo);
@@ -5646,6 +5646,15 @@ function reconcileContact(db, contactId, events) {
     // or whose title was edited by hand in the tracker (titleLocked), is left alone. A finished job whose new title has no price keeps its price, and a title that is just the total with an upsell never becomes the base price.
     const title = String(ev.title || "").trim();
     if (title && title !== j.car && !j.titleLocked && j.status !== "cancelled") { const was = j.car; j.car = title; applyTitleRules(db, j, { allowClosed: true, zeroWhenUnpriced: true, actor: "Auto-sync (GHL)" }); note(j, "Car/Title", was, j.car); creditFollowsTitle(db, GHL_SYNC, j, { skipWorked: true }); out.titles++; }
+    // A booking that reached the tracker LATE (it was sent again, or the first webhook was lost) was stamped with the moment it ARRIVED, which can be the next day and the wrong commission rate. GHL knows when the appointment was really
+    // made: use that. Only a close time the tracker stamped itself ("tracker") is replaced, and only when GHL's time is clearly earlier; a close time GHL sent, a reschedule, or one typed in by hand is never touched.
+    if (j.closedAtSource === "tracker" && !j.closedAtFromGhl && ev.dateAdded) {
+      const made = Date.parse(ev.dateAdded), was = Date.parse(j.closedAt);
+      if (!isNaN(made) && !isNaN(was) && was - made > 15 * 60000 && made <= Date.now()) {
+        const before = j.closedAt; j.closedAt = new Date(made).toISOString(); j.closedAtSource = "ghl-created"; j.closedAtFromGhl = true; j.closedAtCheck = false;
+        note(j, "Closed At (when GHL created the appointment)", before, j.closedAt); out.closes++;
+      }
+    }
     if (!open(j)) return;                                                         // the time and the calendar only move for a job that has not been worked
     const ms = evStartMs(ev), jm = Date.parse(j.date);
     if (!isNaN(ms) && (isNaN(jm) || Math.abs(ms - jm) > 60000)) { const was = j.date; j.date = new Date(ms).toISOString(); note(j, "Date/time", was ? String(was).slice(0, 16) : "", j.date.slice(0, 16)); out.times++; }
@@ -5674,7 +5683,7 @@ const syncTimers = new Map();
 async function syncContactNow(contactId) {
   const events = await ghlEventsFor(contactId); if (!events) return null;
   const db = loadDB(), r = reconcileContact(db, contactId, events);                         // load and save with nothing awaited in between
-  if (r.titles + r.times + r.calendars + r.merged + r.seen + r.revived > 0 || db.ghlIdsAreAppointments) saveDB(db);
+  if (r.titles + r.times + r.calendars + r.merged + r.seen + r.revived + r.closes > 0 || db.ghlIdsAreAppointments) saveDB(db);
   return r;
 }
 function scheduleContactSync(contactId, delayMs) {
