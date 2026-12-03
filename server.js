@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-02-nolostclicks";
+const BUILD = "2026-12-03-tzfix";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -376,6 +376,8 @@ function easternWallClockToUTC(y, mo, d, h, mi, s) {
 // produces a time several hours off. This detects that case and converts it correctly.
 // If the incoming string already has an explicit "Z" or "+HH:MM" offset, it's unambiguous
 // and gets trusted as-is.
+// When GHL says an appointment was CREATED. Like its other dates it can come with no timezone marker, and that means Eastern wall-clock time: reading it as UTC made every fresh booking look 5 hours "early".
+function ghlCreatedMs(e) { const iso = normalizeDate(e && e.dateAdded); const ms = iso ? Date.parse(iso) : NaN; return ms; }
 function normalizeDate(input) {
   if (!input) return null;
   const hasExplicitOffset = /Z$|[+-]\d{2}:?\d{2}$/.test(String(input).trim());
@@ -5418,7 +5420,7 @@ async function runMissingSweep(opts) {
       if (!e.id || seen.has(e.id)) return; seen.add(e.id);
       if (evCancelled(e) || have.has(String(e.id))) return;
       const at = evStartMs(e); if (isNaN(at)) return;
-      if (Date.parse(e.dateAdded) > now - 6 * 60000) return;                       // just booked: give its own webhook the first chance
+      if (ghlCreatedMs(e) > now - 6 * 60000) return;                       // just booked: give its own webhook the first chance
       const twin = db.sales.some((x) => x.contactId && e.contactId && x.contactId === e.contactId && Math.abs(Date.parse(x.date) - at) < 60000 && (!x.calendarId || !e.calendarId || String(x.calendarId) === String(e.calendarId)));
       if (!twin) missing.push(e);
     });
@@ -5435,7 +5437,7 @@ async function runMissingSweep(opts) {
     missing.slice(0, 25).forEach((e) => {
       const c = contacts[e.contactId] || {}, name = [c.firstName, c.lastName].filter(Boolean).join(" ") || c.name || c.contactName || "";
       const reps = [...new Set(db2.sales.filter((x) => x.contactId && x.contactId === e.contactId && x.salesRepName).map((x) => x.salesRepName))];
-      const sale = upsertSaleFromGHL(db2, { date: e.startTime, customerName: name, customerPhone: c.phone || "", customerEmail: c.email || "", contactId: e.contactId || undefined, car: e.title || "", salesRepName: reps.length === 1 ? reps[0] : undefined, baseService: (db2.calendarServiceMap || {})[e.calendarId] || undefined, ghlOpportunityId: e.id, appointmentId: e.id, closedAt: e.dateAdded || undefined, calendarId: e.calendarId });
+      const sale = upsertSaleFromGHL(db2, { date: e.startTime, customerName: name, customerPhone: c.phone || "", customerEmail: c.email || "", contactId: e.contactId || undefined, car: e.title || "", salesRepName: reps.length === 1 ? reps[0] : undefined, baseService: (db2.calendarServiceMap || {})[e.calendarId] || undefined, ghlOpportunityId: e.id, appointmentId: e.id, closedAt: isNaN(ghlCreatedMs(e)) ? undefined : new Date(ghlCreatedMs(e)).toISOString(), calendarId: e.calendarId });
       sale.recoveredFromGhl = true; out.recovered++;
       logAudit(db2, { auth: { label: "Auto (missed appointment sweep)", role: "system" } }, sale, "Recovered from GHL (the booking never reached the tracker)", "", String(sale.date || "").slice(0, 10));
       hookNote(db2, { route: "recovered", outcome: "recovered a missed appointment from GHL", reason: reps.length === 1 ? `rep taken from this customer's other jobs: ${reps[0]}` : "no rep known for this customer", appt: e.id, customer: sale.customerName || "", car: sale.car || "", saleId: sale.id });
@@ -5516,7 +5518,7 @@ app.post("/api/owner/ghl-redo-backfill", requireOwner, async (req, res) => {
   todo.forEach((r) => {
     const e = uniq.find((x) => x.id === r.id), c = contacts[r.contactId] || {};
     const name = [c.firstName, c.lastName].filter(Boolean).join(" ") || c.name || c.contactName || "";
-    const sale = upsertSaleFromGHL(db2, { date: e.startTime, customerName: name, customerPhone: c.phone || "", customerEmail: c.email || "", contactId: r.contactId || undefined, car: e.title || "", baseService: (db2.calendarServiceMap || {})[e.calendarId] || undefined, basePrice: 0, ghlOpportunityId: e.id, appointmentId: e.id, closedAt: e.dateAdded || undefined, calendarId: e.calendarId });
+    const sale = upsertSaleFromGHL(db2, { date: e.startTime, customerName: name, customerPhone: c.phone || "", customerEmail: c.email || "", contactId: r.contactId || undefined, car: e.title || "", baseService: (db2.calendarServiceMap || {})[e.calendarId] || undefined, basePrice: 0, ghlOpportunityId: e.id, appointmentId: e.id, closedAt: isNaN(ghlCreatedMs(e)) ? undefined : new Date(ghlCreatedMs(e)).toISOString(), calendarId: e.calendarId });
     applyRedoRules(db2, sale, { force: true });
     const st = String(e.appointmentStatus || e.status || "").toLowerCase();
     if (/no.?show/.test(st) && sale.status === "pending") sale.status = "no_show";
@@ -5697,19 +5699,28 @@ function reconcileContact(db, contactId, events) {
     // or whose title was edited by hand in the tracker (titleLocked), is left alone. A finished job whose new title has no price keeps its price, and a title that is just the total with an upsell never becomes the base price.
     const title = String(ev.title || "").trim();
     if (title && title !== j.car && !j.titleLocked && j.status !== "cancelled") { const was = j.car; j.car = title; applyTitleRules(db, j, { allowClosed: true, zeroWhenUnpriced: true, actor: "Auto-sync (GHL)" }); note(j, "Car/Title", was, j.car); creditFollowsTitle(db, GHL_SYNC, j, { skipWorked: true }); out.titles++; }
-    // A booking that reached the tracker LATE (it was sent again, or the first webhook was lost) was stamped with the moment it ARRIVED, which can be the next day and the wrong commission rate. GHL knows when the appointment was really
-    // made: use that. Only a close time the tracker stamped itself ("tracker") is replaced, and only when GHL's time is clearly earlier; a close time GHL sent, a reschedule, or one typed in by hand is never touched.
+    // REPAIR: an earlier version of the rule below read GHL's creation time in the wrong timezone and moved fresh bookings to the early morning. Put every such job back to the close time it had before.
+    if (j.closedAtSource === "ghl-created" && !j.closedAtTzRepaired) {
+      const hit = (db.auditLog || []).find((a) => a.saleId === j.id && /^Closed At \(when GHL created/.test(a.field || "") && a.oldValue);
+      const wasWrong = j.closedAt;
+      if (hit) j.closedAt = hit.oldValue;
+      else { const d = new Date(j.closedAt); if (!isNaN(d.getTime())) j.closedAt = easternWallClockToUTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()).toISOString(); }
+      j.closedAtSource = "tracker"; j.closedAtFromGhl = false; j.closedAtTzRepaired = true;
+      note(j, "Closed At (restored: the earlier GHL-time fix had the wrong timezone)", wasWrong, j.closedAt); out.closes++;
+    }
+    // A booking that reached the tracker LATE (it was sent again, or the first webhook was lost) was stamped with the moment it ARRIVED, which can be the next day and the wrong commission rate. GHL knows when the appointment was
+    // really made: use that. Only a close time the tracker stamped itself ("tracker") is replaced, only when GHL's time is at least 6 HOURS earlier (so a timezone slip can never trigger it), and never one GHL sent, a reschedule, or one typed by hand.
     if (j.closedAtSource === "tracker" && !j.closedAtFromGhl && ev.dateAdded) {
-      const made = Date.parse(ev.dateAdded), was = Date.parse(j.closedAt);
-      if (!isNaN(made) && !isNaN(was) && was - made > 15 * 60000 && made <= Date.now()) {
-        const before = j.closedAt; j.closedAt = new Date(made).toISOString(); j.closedAtSource = "ghl-created"; j.closedAtFromGhl = true; j.closedAtCheck = false;
+      const made = ghlCreatedMs(ev), was = Date.parse(j.closedAt);
+      if (!isNaN(made) && !isNaN(was) && was - made > 6 * 3600000 && made <= Date.now()) {
+        const before = j.closedAt; j.closedAt = new Date(made).toISOString(); j.closedAtSource = "ghl-created"; j.closedAtFromGhl = true; j.closedAtTzRepaired = true; j.closedAtCheck = false;
         note(j, "Closed At (when GHL created the appointment)", before, j.closedAt); out.closes++;
       }
     }
     // A close time GHL SENT that is on a different day from when GHL says the appointment was made is never silently changed (a deal can be booked one day and closed with its deposit the next), but it is flagged for a look.
     if (j.closedAtSource === "ghl" && !j.closedAtCheck && !j.closedAtFromGhl && ev.dateAdded) {
-      const made = Date.parse(ev.dateAdded), was = Date.parse(j.closedAt);
-      if (!isNaN(made) && !isNaN(was) && was - made > 15 * 60000 && EASTERN_DAY_FMT.format(new Date(made)) !== EASTERN_DAY_FMT.format(new Date(was))) {
+      const made = ghlCreatedMs(ev), was = Date.parse(j.closedAt);
+      if (!isNaN(made) && !isNaN(was) && was - made > 6 * 3600000 && EASTERN_DAY_FMT.format(new Date(made)) !== EASTERN_DAY_FMT.format(new Date(was))) {
         j.closedAtCheck = true; j.closedAtFromGhl = true;
         note(j, "Closed At (please check)", j.closedAt, `GHL made this appointment ${new Date(made).toISOString()}, but the close time sent is later`); out.closes++;
       }
