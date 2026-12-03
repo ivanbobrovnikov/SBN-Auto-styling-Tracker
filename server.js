@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-03-tzfix";
+const BUILD = "2026-12-03-tzfix2";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5127,6 +5127,28 @@ function appointmentForJob(sale, events, jobsForContact, now) {
 // reasonable near-term window, so it stays a light, bounded check rather than scanning
 // your entire history every time. One lookup per customer, and each job only ever takes the title of its OWN
 // appointment; a title that was edited by hand in the tracker is locked and never overwritten.
+// ONE-TIME REPAIR, runs at start and every sync: the first version of the late-booking rule read GHL's creation time in the wrong timezone and moved close times 5 hours early. This puts every such job back using the audit trail, without waiting for GHL.
+function repairTzCloses() {
+  const db = loadDB(); let fixed = 0;
+  const bad = (db.auditLog || []).filter((a) => a.field === "Closed At (when GHL created the appointment)" && a.oldValue && a.saleId);
+  bad.forEach((a) => {
+    const j = db.sales.find((x) => x.id === a.saleId);
+    if (!j || j.closedAtTzRepaired === "audit" || j.closedAt !== a.newValue) return;
+    const wasWrong = j.closedAt;
+    j.closedAt = a.oldValue; j.closedAtSource = "tracker"; j.closedAtFromGhl = false; j.closedAtCheck = false; j.closedAtTzRepaired = "audit";
+    logAudit(db, GHL_SYS, j, "Closed At (restored: the earlier GHL-time fix had the wrong timezone)", wasWrong, j.closedAt); fixed++;
+  });
+  db.sales.forEach((j) => {
+    if (j.closedAtSource !== "ghl-created" || j.closedAtTzRepaired) return;
+    const d = new Date(j.closedAt); if (isNaN(d.getTime())) return;
+    const wasWrong = j.closedAt;
+    j.closedAt = easternWallClockToUTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()).toISOString();
+    j.closedAtSource = "tracker"; j.closedAtFromGhl = false; j.closedAtTzRepaired = "wallclock";
+    logAudit(db, GHL_SYS, j, "Closed At (restored: the earlier GHL-time fix had the wrong timezone)", wasWrong, j.closedAt); fixed++;
+  });
+  if (fixed) { saveDB(db); console.log(`[tz repair] restored ${fixed} close time(s)`); }
+  return fixed;
+}
 async function runTitleSync() {
   if (!GHL_API_TOKEN || !GHL_LOCATION_ID) return { skipped: true, reason: "GHL API not configured on this deployment." };
   const now = new Date();
@@ -5714,7 +5736,7 @@ function reconcileContact(db, contactId, events) {
       const made = ghlCreatedMs(ev), was = Date.parse(j.closedAt);
       if (!isNaN(made) && !isNaN(was) && was - made > 6 * 3600000 && made <= Date.now()) {
         const before = j.closedAt; j.closedAt = new Date(made).toISOString(); j.closedAtSource = "ghl-created"; j.closedAtFromGhl = true; j.closedAtTzRepaired = true; j.closedAtCheck = false;
-        note(j, "Closed At (when GHL created the appointment)", before, j.closedAt); out.closes++;
+        note(j, "Closed At (from GHL creation time)", before, j.closedAt); out.closes++;
       }
     }
     // A close time GHL SENT that is on a different day from when GHL says the appointment was made is never silently changed (a deal can be booked one day and closed with its deposit the next), but it is flagged for a look.
@@ -6576,6 +6598,7 @@ const server = app.listen(PORT, () => {
   // Same idea for title sync — GHL never tells us when a title gets edited, so this asks
   // directly, on its own, every 30 minutes, no manual click required.
   setTimeout(runTitleSync, 30 * 1000);
+  try { repairTzCloses(); } catch (e) { console.error("tz repair failed:", e.message); }
   setInterval(runTitleSync, 10 * 60 * 1000);
   if (PRICE_SWEEP_MS > 0) { setTimeout(() => { try { runTitleSweep(); } catch (e) { console.error("title sweep failed:", e.message); } }, 25 * 1000); setInterval(() => { try { runTitleSweep(); } catch (e) { console.error("title sweep failed:", e.message); } }, PRICE_SWEEP_MS); }
   setTimeout(runAutoMerge, 20 * 1000);                 // duplicates already in the system are cleaned up by themselves, now and every 10 minutes
