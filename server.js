@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-03-tzfix2";
+const BUILD = "2026-12-03-cleanup";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -2592,15 +2592,17 @@ app.get("/api/cross-location/salesrep-closes", (req, res) => {
 app.get("/api/cross-location/cleanup-list", (req, res) => {
   if (req.query.secret !== CROSS_LOCATION_SECRET) return res.status(401).json({ error: "Bad secret." });
   const db = loadDB();
-  const jobs = db.sales.filter((s) => s.status !== "cancelled" && !redoFree(s) && (!s.basePrice || (!s.salesRepId && !s.isWalkIn && !s.isOnlineBooking) || !s.baseService));
+  const jobs = db.sales.filter((s) => s.status !== "cancelled" && !redoFree(s) && (!s.basePrice || (!s.salesRepId && !s.isWalkIn && !s.isOnlineBooking) || !s.baseService || (s.isWalkIn && !s.walkInClosedByName)));
   res.json({
     locationLabel: SHOP_LOCATION_LABEL,
     jobs: jobs.map((s) => ({
       id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car,
       employeeNames: workedByLabel(s), baseService: s.baseService || "",
       salesRepId: s.salesRepId || null, salesRepName: s.salesRepName || "Unassigned", isWalkIn: !!s.isWalkIn, isOnlineBooking: !!s.isOnlineBooking,
-      basePrice: s.basePrice || 0, titlePrice: s.titlePrice == null ? null : s.titlePrice, missingPrice: !s.basePrice, missingRep: !s.salesRepId && !s.isWalkIn && !s.isOnlineBooking, missingService: !s.baseService,
+      basePrice: s.basePrice || 0, titlePrice: s.titlePrice == null ? null : s.titlePrice, missingPrice: !s.basePrice, missingRep: !s.salesRepId && !s.isWalkIn && !s.isOnlineBooking, missingService: !s.baseService, missingCloser: !!s.isWalkIn && !s.walkInClosedByName, walkInClosedByName: s.walkInClosedByName || null,
     })).sort((a, b) => (a.date < b.date ? 1 : -1)),
+    staff: [...(db.managers || []).map((m) => ({ type: "manager", id: m.id, name: m.name })), ...(db.employees || []).map((e) => ({ type: "employee", id: e.id, name: e.name }))].filter((p) => p.name),
+    reps: (db.salesReps || []).map((r) => ({ id: r.id, name: r.name })),
     possibleReschedules: findPossibleReschedules(db), leftOut: recentLeftOut(db), recentMerges: recentMerges(db),
   });
 });
@@ -2615,8 +2617,16 @@ app.post("/api/cross-location/cleanup-fix", (req, res) => {
   const { basePrice, baseService, isWalkIn, isOnlineBooking, salesRepId } = req.body;
   if (basePrice !== undefined) { sale.basePrice = parseFloat(basePrice) || 0; if (sale.basePrice > 0) { sale.priceLocked = true; sale.priceSource = "manual"; } }
   if (baseService !== undefined) sale.baseService = baseService;
-  if (isWalkIn !== undefined) sale.isWalkIn = !!isWalkIn;
+  if (isWalkIn !== undefined) { sale.isWalkIn = !!isWalkIn; if (sale.isWalkIn) { sale.isOnlineBooking = false; sale.salesRepId = null; sale.salesRepName = "Walk-in (booked by staff)"; } }
   if (isOnlineBooking !== undefined) sale.isOnlineBooking = !!isOnlineBooking;
+  if (req.body.walkInClosedByType && req.body.walkInClosedById) {          // who at this shop closed the walk-in
+    const person = req.body.walkInClosedByType === "manager" ? db.managers.find((m) => m.id === req.body.walkInClosedById) : db.employees.find((e) => e.id === req.body.walkInClosedById);
+    if (!person) return res.status(400).json({ error: "That person isn't at this shop." });
+    sale.isWalkIn = true; sale.isOnlineBooking = false;
+    logAudit(db, { auth: { label: "Rep tracker (owner)", role: "system" } }, sale, "Walk-in closer", sale.walkInClosedByName || "", person.name);
+    sale.walkInClosedByType = req.body.walkInClosedByType; sale.walkInClosedById = person.id; sale.walkInClosedByName = person.name;
+    sale.closerLocked = true; sale.walkInClosedAuto = null;
+  }
   if (salesRepId !== undefined) {
     const rep = db.salesReps.find((r) => r.id === salesRepId);
     if (rep && rep.id !== sale.salesRepId) logAudit(db, { auth: { label: "Rep tracker (owner)", role: "system" } }, sale, "Sales rep", sale.salesRepName, rep.name);
