@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-02-verifyhooks";
+const BUILD = "2026-12-02-nolostclicks";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -53,7 +53,9 @@ function refreshRolePeople(db) {
   rolePeople = { manager: new Set((db.managers || []).map((x) => x.id)), employee: new Set((db.employees || []).map((x) => x.id)), sales: new Set((db.salesReps || []).map((x) => x.id)) };
 }
 function saveDB(db) {
-  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
+  const tmp = DB_PATH + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(db));                // compact (about a third smaller and faster to write), and written whole before it replaces the real file
+  fs.renameSync(tmp, DB_PATH);
   refreshRolePeople(db);
 }
 function hash(pin) {
@@ -5125,9 +5127,10 @@ function appointmentForJob(sale, events, jobsForContact, now) {
 // appointment; a title that was edited by hand in the tracker is locked and never overwritten.
 async function runTitleSync() {
   if (!GHL_API_TOKEN || !GHL_LOCATION_ID) return { skipped: true, reason: "GHL API not configured on this deployment." };
-  const db = loadDB();
   const now = new Date();
   const horizon = new Date(now.getTime() + 21 * 24 * 60 * 60 * 1000); // next 3 weeks
+  // Which jobs to look at, worked out from whatever the database holds at the moment it is asked.
+  const pick = (db) => {
   const upcoming = db.sales.filter((s) =>
     s.contactId && ["arrived", "no_show", "cancelled"].indexOf(s.status) === -1 &&
     !isNaN(new Date(s.date).getTime()) && new Date(s.date) >= now && new Date(s.date) <= horizon
@@ -5143,14 +5146,27 @@ async function runTitleSync() {
   const candidates = Array.from(new Map(upcoming.concat(unpriced).map((s) => [s.id, s])).values());
   const byContact = {};
   candidates.forEach((s) => { (byContact[s.contactId] = byContact[s.contactId] || []).push(s); });
-  let checked = 0, updated = 0, ambiguous = 0;
-  for (const [contactId, jobs] of Object.entries(byContact)) {
+  return { candidates, byContact };
+  };
+  // STEP 1: ask GHL about every customer. This takes minutes on a busy shop, and NO database copy is held while it waits: an old version of this loaded the data first and saved it again at the end,
+  // which wiped any Arrived / Complete / Paid a manager tapped in the meantime (it "switched back by itself").
+  const fetched = {};
+  for (const contactId of Object.keys(pick(loadDB()).byContact)) {
     try {
       const apptUrl = `${GHL_API_BASE}/contacts/${contactId}/appointments`;
       const apptRes = await fetch(apptUrl, { headers: { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-07-28", Accept: "application/json" } });
       const apptBody = await apptRes.json().catch(() => null);
       const events = (apptBody && apptBody.events) || [];
-      if (events.length === 0) continue;
+      if (events.length) fetched[contactId] = events;
+    } catch (e) { /* one bad lookup shouldn't stop the whole run */ }
+    await new Promise((r) => setTimeout(r, 200)); // same pacing as the bulk import - stays well under GHL's rate limits
+  }
+  // STEP 2: load the CURRENT data, apply what GHL said, save, with nothing awaited in between.
+  const db = loadDB(), { candidates, byContact } = pick(db);
+  let checked = 0, updated = 0, ambiguous = 0;
+  for (const [contactId, jobs] of Object.entries(byContact)) {
+    try {
+      const events = fetched[contactId]; if (!events) continue;
       const taken = new Set();
       for (const sale of jobs) {
         if (sale.titleLocked) continue; // edited by hand in the tracker: the tracker's title wins
@@ -5171,7 +5187,6 @@ async function runTitleSync() {
         }
       }
       const mirrored = reconcileContact(db, contactId, events); updated += mirrored.titles + mirrored.times + mirrored.calendars + mirrored.merged + mirrored.closes; if (mirrored.seen) updated += 0, db.__mirrorSeen = true;
-      await new Promise((r) => setTimeout(r, 200)); // same pacing as the bulk import - stays well under GHL's rate limits
     } catch (e) {
       // one bad lookup shouldn't stop the whole run - just skip it and keep going
     }
@@ -5726,8 +5741,8 @@ function reconcileContact(db, contactId, events) {
 const syncTimers = new Map();
 async function syncContactNow(contactId) {
   const events = await ghlEventsFor(contactId); if (!events) return null;
-  const db = loadDB(), r = reconcileContact(db, contactId, events);                         // load and save with nothing awaited in between
-  if (r.titles + r.times + r.calendars + r.merged + r.seen + r.revived + r.closes > 0 || db.ghlIdsAreAppointments) saveDB(db);
+  const db = loadDB(), flagBefore = !!db.ghlIdsAreAppointments, r = reconcileContact(db, contactId, events);       // load and save with nothing awaited in between
+  if (r.titles + r.times + r.calendars + r.merged + r.seen + r.revived + r.closes > 0 || !!db.ghlIdsAreAppointments !== flagBefore) saveDB(db);       // only when something changed: it used to rewrite the whole file for every customer, every pass
   return r;
 }
 function scheduleContactSync(contactId, delayMs) {
