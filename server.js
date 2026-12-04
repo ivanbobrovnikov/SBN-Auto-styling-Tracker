@@ -1769,6 +1769,55 @@ app.post("/api/webhook/ghl", (req, res) => {
   res.json({ ok: true, saleId: (() => { let id = sale.id; for (let k = 0; k < 3 && merged.remap[id]; k++) id = merged.remap[id]; return id; })(), matchedEmployees: sale.employeeIds.length });
 });
 
+// ---------- Texting a customer from the job card (GHL conversations) ----------
+// Reads the customer's thread and sends a text from the shop's GHL number. On the TEST site it is a pretend thread kept in this site's own data, and nothing is sent anywhere.
+const GHL_CONV_VERSION = "2021-04-15";
+function ghlContactUrlFor(sale) { return GHL_LOCATION_ID && sale && sale.contactId && !String(sale.contactId).startsWith("test-") ? `https://app.gohighlevel.com/v2/location/${encodeURIComponent(GHL_LOCATION_ID)}/contacts/detail/${encodeURIComponent(sale.contactId)}` : ""; }
+async function ghlConv(pathAndQuery, method, body) {
+  const r = await fetch(`${GHL_API_BASE}${pathAndQuery}`, { method: method || "GET", headers: { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: GHL_CONV_VERSION, Accept: "application/json", "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
+  let data = null; try { data = await r.json(); } catch (e) { /* not json */ }
+  return { ok: r.ok, status: r.status, data };
+}
+const chatProblem = (r) => r.status === 401 || r.status === 403 ? "GHL says this connection isn't allowed to read or send texts (the token needs the Conversations permissions)." : (r.data && (r.data.message || r.data.error)) ? String(Array.isArray(r.data.message) ? r.data.message.join(", ") : (r.data.message || r.data.error)).slice(0, 200) : `GHL answered with an error (${r.status}).`;
+function fakeThread(db, sale) {
+  db.fakeChat = db.fakeChat || {};
+  if (!db.fakeChat[sale.id]) { const t = (h) => new Date(Date.now() - h * 3600000).toISOString(); db.fakeChat[sale.id] = [
+    { id: "f1", dir: "in", text: "Hi, I booked for today. Can I leave the car and get picked up later?", at: t(20), status: "" },
+    { id: "f2", dir: "out", text: "Yes, drop it off anytime and we'll text you when it's ready.", at: t(19.7), status: "delivered", by: "Test Manager" },
+    { id: "f3", dir: "in", text: "Perfect, on my way now", at: t(1), status: "" }]; }
+  return db.fakeChat[sale.id];
+}
+app.get("/api/manager/jobs/:id/messages", requireManager, async (req, res) => {
+  res.set("Cache-Control", "no-store"); const db = loadDB(), sale = db.sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
+  if (STAGING) { const t = fakeThread(db, sale); saveDB(db); return res.json({ ok: true, test: true, phone: sale.customerPhone || "", messages: t }); }
+  if (!GHL_API_TOKEN || !GHL_LOCATION_ID) return res.json({ ok: false, note: "GHL isn't connected on this location, so texting isn't available here." });
+  if (!sale.contactId) return res.json({ ok: false, note: "This job has no GHL contact on it, so there's no thread to show." });
+  try {
+    const c = await ghlConv(`/conversations/search?locationId=${encodeURIComponent(GHL_LOCATION_ID)}&contactId=${encodeURIComponent(sale.contactId)}`);
+    if (!c.ok) return res.json({ ok: false, note: chatProblem(c) });
+    const conv = c.data && Array.isArray(c.data.conversations) ? c.data.conversations[0] : null;
+    if (!conv) return res.json({ ok: true, phone: sale.customerPhone || "", messages: [] });
+    const m = await ghlConv(`/conversations/${encodeURIComponent(conv.id)}/messages?limit=50`);
+    if (!m.ok) return res.json({ ok: false, note: chatProblem(m) });
+    const list = (m.data && m.data.messages && Array.isArray(m.data.messages.messages) ? m.data.messages.messages : Array.isArray(m.data && m.data.messages) ? m.data.messages : []);
+    const out = list.filter((x) => x && x.body).map((x) => ({ id: x.id, dir: String(x.direction).toLowerCase() === "inbound" ? "in" : "out", text: String(x.body), at: x.dateAdded || x.createdAt || "", status: String(x.status || "").toLowerCase() })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    res.json({ ok: true, phone: sale.customerPhone || "", messages: out });
+  } catch (e) { res.json({ ok: false, note: "Couldn't reach GHL right now." }); }
+});
+app.post("/api/manager/jobs/:id/messages", requireManager, async (req, res) => {
+  const db = loadDB(), sale = db.sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
+  const text = String((req.body || {}).text || "").trim(); if (!text) return res.status(400).json({ error: "Type a message first." }); if (text.length > 1000) return res.status(400).json({ error: "That message is too long for a text." });
+  const who = req.auth.role === "owner" ? "Owner" : ((db.managers.find((m) => m.id === req.auth.id) || {}).name || "Manager");
+  if (STAGING) { const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "delivered", by: who }; t.push(m); saveDB(db); return res.json({ ok: true, message: m }); }
+  if (!GHL_API_TOKEN || !sale.contactId) return res.status(400).json({ error: "Texting isn't available for this job." });
+  try {
+    const r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
+    if (!r.ok) return res.status(502).json({ error: chatProblem(r) });
+    const d2 = loadDB(); logAudit(d2, req, d2.sales.find((x) => x.id === sale.id) || sale, "Text sent to customer", "", text.slice(0, 120)); saveDB(d2);
+    res.json({ ok: true, message: { id: (r.data && (r.data.messageId || r.data.id)) || "m" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "sent", by: who } });
+  } catch (e) { res.status(502).json({ error: "Couldn't reach GHL right now. The text was NOT sent." }); }
+});
+
 // Price/Rep sync — a DIFFERENT matching strategy than everything else above. GHL's
 // "Opportunity Changed" trigger (needed to catch a price change after booking) doesn't
 // reliably carry the Appointment ID the booking workflow used — that's a real platform
@@ -3465,7 +3514,7 @@ app.get("/api/manager/jobs", requireManager, (req, res) => {
   const cashBySale = {};
   db.cashEntries.forEach((e) => { if (e.autoFromJob && e.saleId) cashBySale[e.saleId] = (cashBySale[e.saleId] || 0) + e.amount; });
   res.json(jobs.map((s) => ({
-    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car,
+    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
     cashPaidAmount: cashBySale[s.id] || 0, isReschedule: !!s.isReschedule, sameDayOut: sameDayOut(s), closedAtCheck: !!s.closedAtCheck,
     employeeIds: saleEmployeeIds(s), employeeNames: s.employeeNames || "Unassigned", baseService: s.baseService,
     managerHelperIds: s.managerHelperIds || [], managerHelperNames: s.managerHelperNames || "",

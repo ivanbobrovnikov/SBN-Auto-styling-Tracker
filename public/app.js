@@ -31,6 +31,34 @@
 .jp-host { min-width: 0; }
 .jp-panel { background: var(--card); border: 0.5px solid var(--border); border-radius: 10px; padding: 14px; }
 .jp-sec { margin-bottom: 14px; }
+.jc-contact { display: grid; grid-template-columns: 1.3fr 1fr; gap: 8px; margin: 10px 0 4px; }
+.jc-big { min-height: 48px; border-radius: 12px; font-size: 15px; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: transparent; color: var(--text); font-family: inherit; padding: 0 12px; }
+.jc-big.text { background: var(--cardAlt); border-color: var(--acc); }
+.jc-big.go { background: var(--green); border-color: var(--green); color: #07140e; }
+.jc-big.go.on { background: rgba(61,214,140,0.18); color: var(--green); }
+.jc-big.bad { color: var(--red); border-color: var(--red); }
+.jc-big.bad.on { background: rgba(255,107,107,0.15); }
+.jc-big.on { border-color: var(--green); color: var(--green); }
+.jc-big.pri { background: var(--acc); border-color: var(--acc); color: #07101f; }
+.jc-small { min-height: 40px; font-size: 13px; font-weight: 600; color: var(--sub); }
+.jc-rows { display: flex; flex-direction: column; gap: 8px; }
+.jc-row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.jc-row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.jc-chip { min-height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 14px; font-family: inherit; cursor: pointer; }
+.jc-chip.active { border-color: var(--acc); background: var(--cardAlt); font-weight: 700; }
+.jc-calls { display: none; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.jc-calls.open { display: grid; }
+.jc-calls a { display: flex; align-items: center; justify-content: center; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; color: var(--text); text-decoration: none; font-weight: 600; font-size: 14px; }
+.jp-panel [data-act="panel-add-tip"] { display: none; }
+.jc-chat { position: fixed; z-index: 90; left: 0; right: 0; bottom: 0; top: 56px; background: var(--card); border-top: 1px solid var(--border); border-radius: 18px 18px 0 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; box-shadow: 0 -8px 30px rgba(0,0,0,0.5); }
+.jc-thread { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.jc-msg { max-width: 82%; border-radius: 14px; padding: 9px 11px; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.jc-msg.in { align-self: flex-start; background: var(--cardAlt); }
+.jc-msg.out { align-self: flex-end; background: rgba(91,157,255,0.22); }
+.jc-msg small { display: block; font-size: 10.5px; color: var(--sub); margin-top: 3px; }
+.jc-quick { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.jc-quick button { white-space: nowrap; min-height: 38px; padding: 0 13px; border-radius: 19px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit; cursor: pointer; }
+@media (min-width: 1000px) { .jc-chat { top: 0; left: auto; width: 400px; border-radius: 0; border-top: 0; border-left: 1px solid var(--border); } }
 .jp-top, .jp-tabs, .jp-close { display: none; }
 .jp-editgroup { display: none; margin-top: 8px; padding: 10px 12px; border: 0.5px dashed var(--border); border-radius: 8px; }
 .jp-editgroup.open { display: block; }
@@ -4314,6 +4342,70 @@ function isoToEasternLocal(iso) {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 }
 
+
+// Text and Call on the job card. Text opens the customer's GHL thread (a slide-up sheet on a phone, a side panel on a computer).
+const QUICK_REPLIES = ["Your car is ready", "Running about 15 minutes behind", "See you at your appointment time", "Need anything else?"];
+function contactRow(job, phoneDigits) {
+  const calls = el("div", { class: "jc-calls" }, [
+    phoneDigits ? el("a", { href: `tel:${phoneDigits}`, "data-act": "call-phone", text: "Call from phone" }) : el("span", { class: "muted", style: "font-size:12.5px;align-self:center", text: "No phone number on file" }),
+    job.ghlContactUrl ? el("a", { href: job.ghlContactUrl, target: "_blank", rel: "noopener", "data-act": "call-ghl", text: "Open in GHL" }) : el("span", { class: "muted", style: "font-size:12.5px;align-self:center", text: "No GHL link for this job" }),
+  ]);
+  const row = el("div", { class: "jc-contact" }, [
+    el("button", { class: "jc-big text", "data-act": "job-text", text: "Text", onclick: () => openChat(job, phoneDigits) }),
+    el("button", { class: "jc-big", "data-act": "job-call", text: "Call", onclick: () => calls.classList.toggle("open") }),
+  ]);
+  return el("div", {}, [row, calls]);
+}
+let chatTimer = null;
+function closeChat() { clearInterval(chatTimer); chatTimer = null; document.querySelectorAll(".jc-chat").forEach((n) => n.remove()); }
+function openChat(job, phoneDigits) {
+  closeChat();
+  const box = el("div", { class: "jc-chat", "data-part": "chat" }), thread = el("div", { class: "jc-thread", "data-part": "chat-thread" });
+  const status = el("div", { style: "font-size:12px;color:var(--sub);min-height:15px" });
+  const ta = el("textarea", { "aria-label": "Message", placeholder: `Text ${(job.customerName || "customer").split(" ")[0]}...`, rows: "2", style: "flex:1;min-height:48px;border-radius:12px;resize:none;font-size:15px;padding:10px;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--border);font-family:inherit" });
+  const send = el("button", { class: "jc-big pri", "data-act": "chat-send", text: "Send", style: "padding:0 18px" });
+  box.appendChild(el("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:10px" }, [
+    el("div", { style: "min-width:0" }, [el("div", { style: "font-size:17px;font-weight:700", text: job.customerName || "Customer" }), el("div", { class: "muted", style: "font-size:12.5px;overflow-wrap:anywhere", text: `${job.customerPhone || "no phone"} · ${job.car || ""} · ${formatDateTime(job.date)}` })]),
+    el("button", { "aria-label": "Close", "data-act": "chat-close", class: "jc-big", style: "min-width:42px;min-height:42px;padding:0;font-size:20px", text: "×", onclick: closeChat }),
+  ]));
+  const calls = el("div", { class: "jc-calls open" }, [
+    phoneDigits ? el("a", { href: `tel:${phoneDigits}`, text: "Call from phone" }) : el("span", { class: "muted", style: "font-size:12.5px", text: "No phone number" }),
+    job.ghlContactUrl ? el("a", { href: job.ghlContactUrl, target: "_blank", rel: "noopener", text: "Call in GHL" }) : el("span", { class: "muted", style: "font-size:12.5px", text: "No GHL link" }),
+  ]);
+  box.appendChild(calls); box.appendChild(thread);
+  box.appendChild(el("div", { class: "jc-quick" }, QUICK_REPLIES.map((t) => el("button", { text: t, onclick: () => { ta.value = t; ta.focus(); } }))));
+  box.appendChild(el("div", { style: "display:flex;gap:8px;align-items:flex-end" }, [ta, send]));
+  box.appendChild(status);
+  box.appendChild(el("div", { class: "muted", style: "font-size:11.5px", text: "Sends from the shop's GHL number and shows in GHL too. Replies appear here. Tap a quick reply to fill the box, then edit or send." }));
+  document.body.appendChild(box);
+  let last = "", disabled = false;
+  const dayLabel = (iso) => { const d = new Date(iso), t = new Date(), f = (x) => x.toLocaleDateString("en-CA", { timeZone: "America/New_York" }); return f(d) === f(t) ? "Today" : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" }); };
+  const draw = (msgs, test) => {
+    const sig = JSON.stringify(msgs.map((m) => [m.id, m.status])); if (sig === last) return; last = sig;
+    const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60 || !thread.children.length;
+    thread.innerHTML = ""; let day = "";
+    if (!msgs.length) thread.appendChild(el("div", { class: "muted", style: "margin:auto;font-size:13px", text: "No texts with this customer yet." }));
+    msgs.forEach((m) => {
+      const dl = m.at ? dayLabel(m.at) : ""; if (dl && dl !== day) { day = dl; thread.appendChild(el("div", { style: "align-self:center;font-size:11px;color:var(--sub);margin:4px 0", text: dl })); }
+      const tm = m.at ? new Date(m.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) : "";
+      const st = m.dir === "out" && m.status ? ` · ${m.status === "delivered" ? "Delivered" : m.status === "failed" || m.status === "undelivered" ? "FAILED" : m.status.charAt(0).toUpperCase() + m.status.slice(1)}` : "";
+      thread.appendChild(el("div", { class: "jc-msg " + m.dir }, [el("span", { text: m.text }), el("small", { style: st.includes("FAILED") ? "color:var(--red)" : "", text: `${m.dir === "out" && m.by ? m.by + " · " : ""}${tm}${st}` })]));
+    });
+    if (atBottom) thread.scrollTop = thread.scrollHeight;
+    if (test) status.textContent = "TEST SITE: this is a pretend thread. Nothing is really sent.";
+  };
+  const load = async () => {
+    try { const r = await api(`/api/manager/jobs/${job.id}/messages`); if (!r.ok) { disabled = true; thread.innerHTML = ""; thread.appendChild(el("div", { class: "muted", style: "margin:auto;font-size:13.5px;text-align:center", text: r.note || "Texting isn't available for this job." })); send.disabled = true; ta.disabled = true; clearInterval(chatTimer); return; } draw(r.messages, r.test); } catch (e) { status.textContent = e.message || "Couldn't load the texts."; status.style.color = "var(--red)"; }
+  };
+  send.onclick = async () => {
+    const text = ta.value.trim(); if (!text || disabled) return; send.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Sending...";
+    try { await api(`/api/manager/jobs/${job.id}/messages`, { method: "POST", body: JSON.stringify({ text }) }); ta.value = ""; status.textContent = ""; last = ""; await load(); thread.scrollTop = thread.scrollHeight; }
+    catch (e) { status.style.color = "var(--red)"; status.textContent = e.message || "Couldn't send. Nothing was sent."; }
+    send.disabled = false;
+  };
+  load(); chatTimer = setInterval(load, 15000);
+}
+
 async function renderManagerJobs(content) {
   // The board next to its panel needs room, so this one screen may use the full width of a computer or tablet.
   document.getElementById("app").classList.add("app-wide");
@@ -4512,6 +4604,7 @@ async function renderManagerJobs(content) {
     const panel = el("div", { class: `jp-panel tab-${panelTab}` }, [
       el("div", { class: "jp-top" }, [el("button", { class: "ghost jp-close", text: "‹ Back to the day", onclick: () => { panelOpen = false; panelHost.classList.remove("open"); } })]),
       header,
+      contactRow(job, phoneDigits),
       el("div", { class: "jp-tabs" }, [tabBtn("job", "Job"), tabBtn("notes", (job.notes || []).length ? `Notes (${job.notes.length})` : "Notes"), tabBtn("edit", "Edit")]),
       ...part("warn"),
       sec("job", part("actions")),
@@ -4681,8 +4774,7 @@ async function renderManagerJobs(content) {
       const statusBtn = (value, label) => {
         const active = job.status === value;
         return el("button", {
-          class: "tab-btn" + (active ? " active" : ""),
-          style: "border-color:" + (active ? "var(--green)" : "var(--border)") + ";color:" + (active ? "var(--green)" : "var(--sub)"),
+          class: "jc-big" + (value === "arrived" ? " go" : value === "no_show" ? " bad" : "") + (active ? " on" : ""),
           onclick: async () => { await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ status: active ? "pending" : value }) }); load(); },
           text: (active ? "✓ " : "") + label,
         });
@@ -4690,8 +4782,7 @@ async function renderManagerJobs(content) {
       const boolBtn = (field, label) => {
         const active = job[field];
         return el("button", {
-          class: "tab-btn" + (active ? " active" : ""),
-          style: "border-color:" + (active ? "var(--green)" : "var(--border)") + ";color:" + (active ? "var(--green)" : "var(--sub)"),
+          class: "jc-big" + (active ? " on" : ""),
           onclick: async () => { await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ [field]: !active }) }); load(); },
           text: (active ? "✓ " : "") + label,
         });
@@ -4767,8 +4858,7 @@ async function renderManagerJobs(content) {
       const paymentBtn = (field, label) => {
         const active = field === "paidCash" ? !!job.paidCash : !!job.paidCard;
         return el("button", {
-          class: "tab-btn" + (active ? " active" : ""),
-          style: "border-color:" + (active ? "var(--green)" : "var(--border)") + ";color:" + (active ? "var(--green)" : "var(--sub)"),
+          class: "jc-big" + (active ? " on" : ""),
           onclick: async () => {
             if (field === "paidCash") {
               if (!active) { if (cashPanel.style.display === "none") openCashPanel(); else cashPanel.style.display = "none"; return; }
@@ -4786,7 +4876,7 @@ async function renderManagerJobs(content) {
       let selected = new Set(job.employeeIds || []);
       employees.forEach((emp) => {
         const chip = el("button", {
-          class: "tab-btn" + (selected.has(emp.id) ? " active" : ""),
+          class: "jc-chip" + (selected.has(emp.id) ? " active" : ""),
           onclick: async () => {
             if (selected.has(emp.id)) selected.delete(emp.id); else selected.add(emp.id);
             await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ employeeIds: Array.from(selected) }) });
@@ -4801,7 +4891,7 @@ async function renderManagerJobs(content) {
       let selectedMgrs = new Set(job.managerHelperIds || []);
       managersList.forEach((mgr) => {
         const chip = el("button", {
-          class: "tab-btn" + (selectedMgrs.has(mgr.id) ? " active" : ""),
+          class: "jc-chip" + (selectedMgrs.has(mgr.id) ? " active" : ""),
           onclick: async () => {
             if (selectedMgrs.has(mgr.id)) selectedMgrs.delete(mgr.id); else selectedMgrs.add(mgr.id);
             await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ managerHelperIds: Array.from(selectedMgrs) }) });
@@ -4842,6 +4932,8 @@ async function renderManagerJobs(content) {
         ]);
       }));
       const upsellForm = renderUpsellForm(job.id, () => load());
+      upsellForm.style.display = "none";
+      const tipsEl = tagPart("tips", renderTipsSection(job, () => load()));
 
       const priceInput = el("input", { type: "number", value: job.basePrice, style: "max-width:90px;text-align:right;font-family:monospace" });
       const priceNotice = el("span", { class: "muted", style: "font-size:10px" });
@@ -5003,25 +5095,23 @@ async function renderManagerJobs(content) {
             el("option", { value: "__online__", text: "Online Booking (website, no rep)", ...(job.isOnlineBooking ? { selected: "true" } : {}) }),
           ]),
         ]),
-        el("div", { "data-part": "actions", style: "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px" }, [
-          statusBtn("arrived", "Arrived"),
-          statusBtn("no_show", "No-show"),
-          boolBtn("completed", "Service complete"),
-          ...(job.noPaymentNeeded
-            ? [el("span", { class: "muted", style: "align-self:center;font-size:12px", text: "Redo: no payment needed" })]
-            : [paymentBtn("paidCash", "Paid — Cash"), paymentBtn("paidCard", "Paid — Card")]),
-          el("button", {
-            class: "tab-btn" + (job.isRedo ? " active" : ""),
-            style: "border-color:" + (job.isRedo ? "var(--cyan)" : "var(--border)") + ";color:" + (job.isRedo ? "var(--cyan)" : "var(--sub)"),
-            onclick: async () => { await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ isRedo: !job.isRedo }) }); load(); },
-            text: (job.isRedo ? "✓ " : "") + "Redo (no charge)",
-          }),
-          el("button", {
-            class: "tab-btn" + (job.isWalkIn ? " active" : ""),
-            style: "border-color:" + (job.isWalkIn ? "var(--amber)" : "var(--border)") + ";color:" + (job.isWalkIn ? "var(--amber)" : "var(--sub)"),
-            onclick: async () => { await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ isWalkIn: !job.isWalkIn }) }); load(); },
-            text: (job.isWalkIn ? "✓ " : "") + "Walk-in (no rep commission)",
-          }),
+        el("div", { "data-part": "actions", class: "jc-rows", style: "margin-bottom:10px" }, [
+          el("div", { class: "jc-row3" }, [statusBtn("arrived", "Arrived"), boolBtn("completed", "Service done"), statusBtn("no_show", "No-show")]),
+          job.noPaymentNeeded
+            ? el("div", { class: "muted", style: "font-size:12px", text: "Redo: no payment needed" })
+            : el("div", { class: "jc-row2" }, [paymentBtn("paidCash", "Paid \u2014 Cash"), paymentBtn("paidCard", "Paid \u2014 Card")]),
+          el("div", { class: "jc-row2" }, [
+            el("button", {
+              class: "jc-big jc-small" + (job.isRedo ? " on" : ""),
+              onclick: async () => { await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ isRedo: !job.isRedo }) }); load(); },
+              text: (job.isRedo ? "\u2713 " : "") + "Redo (no charge)",
+            }),
+            el("button", {
+              class: "jc-big jc-small" + (job.isWalkIn ? " on" : ""),
+              onclick: async () => { await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ isWalkIn: !job.isWalkIn }) }); load(); },
+              text: (job.isWalkIn ? "\u2713 " : "") + "Walk-in (no commission)",
+            }),
+          ]),
         ]),
         job.paidCash ? el("div", { "data-part": "actions", class: "row", style: "margin-bottom:10px;font-size:12px" }, [
           el("span", { style: job.cashPaidAmount > 0 ? "color:var(--green)" : "color:var(--sub)", text: job.cashPaidAmount > 0 ? `Cash received: ${money(job.cashPaidAmount)}` : "Cash amount not logged" }),
@@ -5049,10 +5139,15 @@ async function renderManagerJobs(content) {
         el("div", { "data-part": "people", class: "muted", style: "font-size:11.5px;margin:8px 0 2px", text: `MANAGERS WHO ALSO HELPED (currently: ${job.managerHelperNames || "none"})` }),
         tagPart("people", managerAssignWrap),
         el("div", { "data-part": "people", style: "margin-top:10px;border-top:0.5px solid var(--border);padding-top:10px" }, [
-          upsellList,
+          el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:6px", text: "UPSELLS AND TIPS" }),
+          el("div", { class: "jc-row2" }, [
+            el("button", { class: "jc-big pri", "data-act": "big-upsell", text: "+ Add upsell", onclick: () => { const open = upsellForm.style.display === "none"; upsellForm.style.display = open ? "flex" : "none"; if (open) { const i = upsellForm.querySelector("input"); if (i) i.focus(); } } }),
+            el("button", { class: "jc-big", "data-act": "big-tip", text: "+ Add tip", onclick: () => { const b = tipsEl.querySelector('[data-act="panel-add-tip"]'); if (b) b.click(); } }),
+          ]),
+          el("div", { style: "margin-top:8px" }, [upsellList]),
           upsellForm,
         ]),
-        tagPart("tips", renderTipsSection(job, () => load())),
+        tipsEl,
         tagPart("photos", renderPhotoGrid(job, () => load())),
         tagPart("notes", renderNotesSection(job, () => load())),
         tagPart("redo", renderRedoSection(job, () => load())),
