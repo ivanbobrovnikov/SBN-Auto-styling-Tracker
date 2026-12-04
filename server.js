@@ -14,6 +14,13 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
+// TEST SITE switch (set STAGING=1 only on the test deployment). It can never reach the outside world: GHL, GitHub backups and
+// anything that texts a customer are blocked at the lowest level, even if someone pastes a real key into the test site by mistake.
+const STAGING = process.env.STAGING === "1";
+if (STAGING) {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
+}
 const BUILD = "2026-12-04-receiptphoto";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
@@ -1148,7 +1155,7 @@ function requireAnyStaff(req, res, next) {
 
 // ---------- session / login ----------
 // Public and harmless - just lets the screen confirm it's on the same release as the server.
-app.get("/api/version", (req, res) => res.json({ build: BUILD }));
+app.get("/api/version", (req, res) => res.json({ build: BUILD, ...(STAGING ? { staging: true } : {}) }));
 
 app.get("/api/session", (req, res) => {
   const db = loadDB();
@@ -6629,6 +6636,21 @@ app.get("/api/owner/statistics/export", requireOwner, (req, res) => {
   res.send(out.join("\n") + "\n");
 });
 
+// ---------- TEST SITE: fake people and fake jobs, made once when the test site starts empty ----------
+if (STAGING) {
+  const db = loadDB();
+  if (!db.ownerPinHash && !db.sales.length) {
+    db.ownerPinHash = hash("1234");
+    db.managers.push({ id: newId(), initials: "TM", name: "Test Manager", pinHash: hash("2222"), commissionRate: 0, walkInCommissionRate: 0, payType: null, salaryPerPeriod: 0, hourlyRate: 0, carCommissionRate: 0 });
+    ["Alex", "Zach", "Camilo"].forEach((n, k) => db.employees.push({ id: newId(), initials: n.slice(0, 2).toUpperCase(), name: n, commissionRate: 10, walkInCommissionRate: 5, pinHash: hash("30" + k + "0"), payType: null, salaryPerPeriod: 0, hourlyRate: 0, carCommissionRate: 0 }));
+    db.salesReps.push({ id: newId(), name: "Test Rep", initials: "TR", pinHash: hash("4444"), commissionRate: 5, afterHoursCommissionRate: 5 });
+    const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    [["09:00", "2024 Ford F-150", "Tom Reyes", "5550101", "Window Tint", 250], ["11:00", "2019 Honda Civic", "Nina Patel", "5550102", "Window Tint", 180], ["13:30", "2022 Audi Q5", "Marcus Hall", "5550103", "Ceramic Coating", 600], ["16:00", "2026 BMW X3", "Patrice Dewar", "5550104", "Window Tint", 250]].forEach(([t, car, cust, ph, svc, price], k) => {
+      try { upsertSaleFromGHL(db, { date: `${day}T${t}:00`, customerName: cust, customerPhone: "(954) " + ph.slice(0, 3) + "-" + ph.slice(3) + "0", contactId: "test-contact-" + k, car, employeeName: "", salesRepName: "Test Rep", baseService: svc, basePrice: price, ghlOpportunityId: "test-opp-" + k, appointmentId: "test-appt-" + k }); } catch (e) { console.error("seed job failed:", e.message); }
+    });
+    saveDB(db); console.log("TEST SITE: made fake staff and jobs. Owner PIN 1234, manager 2222, techs 3000/3010/3020, rep 4444.");
+  }
+}
 const server = app.listen(PORT, () => {
   console.log(`SBN Autostyling Tracker running on port ${PORT}`);
   // First backup shortly after boot (so you don't wait an hour to confirm it's working),

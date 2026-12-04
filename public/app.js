@@ -5637,3 +5637,13 @@ async function renderTestTool(content) {
 }
 
 boot();
+
+// TEST SITE: a red bar on every screen so nobody mistakes it for the real tracker.
+(function testSiteBanner() {
+  fetch("/api/version").then((r) => r.json()).then((v) => {
+    if (!v || !v.staging) return;
+    const b = document.createElement("div"); b.textContent = "TEST SITE \u00B7 fake data \u00B7 not the real tracker";
+    b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99999;background:#c62828;color:#fff;font:700 12px sans-serif;text-align:center;padding:3px 0;letter-spacing:.04em;pointer-events:none";
+    document.body.appendChild(b); document.body.style.paddingTop = "20px"; document.title = "TEST - " + document.title;
+  }).catch(() => {});
+})();
