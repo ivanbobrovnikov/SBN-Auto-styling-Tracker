@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-03-cleanup";
+const BUILD = "2026-12-04-receiptphoto";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -2129,8 +2129,8 @@ app.get("/api/manager/salesreps-list", requireManager, (req, res) => {
 // Managers log entries but only ever see their OWN log — never shop-wide totals. Full
 // visibility and editing across everyone belongs to the owner only. This is a deliberate
 // boundary, not an oversight: managers track what they spend, they don't see the till.
-const CASH_CATEGORY_CHOICES = ["Film & materials", "Shop supplies", "Tools & equipment", "Rent & utilities", "Payroll & labor", "Marketing", "Vehicle & fuel", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Meals & misc", "Other"];
-const CASH_CATEGORIES = ["Customer Payment", ...CASH_CATEGORY_CHOICES, "Supplies", "Tools", "Misc"];      // Supplies, Tools and Misc are the old names: entries keep them, and show under the new ones
+const CASH_CATEGORY_CHOICES = ["Film & materials", "Shop supplies", "Tools & equipment", "Rent & utilities", "Payroll & labor", "Marketing", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Meals & misc", "Other"];
+const CASH_CATEGORIES = ["Customer Payment", ...CASH_CATEGORY_CHOICES, "Vehicle & fuel", "Supplies", "Tools", "Misc"];      // "Vehicle & fuel" is no longer offered, but entries that already have it keep it      // Supplies, Tools and Misc are the old names: entries keep them, and show under the new ones
 const catLabel = (c) => ({ Supplies: "Shop supplies", Tools: "Tools & equipment", Misc: "Other" }[c] || c || "Other");
 // A best guess at the category from what someone typed ("film roll", "Home Depot tape"). Only ever a suggestion: the owner has to accept it.
 const CASH_KEYWORDS = [
@@ -2140,7 +2140,6 @@ const CASH_KEYWORDS = [
   ["Rent & utilities", /\b(rent|electric|electricity|water bill|gas bill|internet|wifi|utility|utilities|comcast|verizon|pseg|lease)\b/i],
   ["Payroll & labor", /\b(payroll|wage|wages|salary|helper|labor|worker|contractor|paid (him|her|them)|advance|bonus)\b/i],
   ["Marketing", /\b(ad|ads|advertis\w*|facebook|instagram|google|yelp|flyer|flyers|sign|banner|marketing|promo|promotion|business card|cards printed)\b/i],
-  ["Vehicle & fuel", /\b(gas|fuel|diesel|uber|truck|van|car wash|toll|tolls|parking|delivery|shipping|mileage|oil change|u-?haul)\b/i],
   ["Software & fees", /\b(subscription|software|app|railway|stripe|square|processing fee|bank fee|monthly fee|ghl|gohighlevel|domain|hosting)\b/i],
   ["Insurance & licenses", /\b(insurance|license|licence|permit|registration|inspection)\b/i],
   ["Refunds", /\b(refund|refunded|chargeback|give ?back)\b/i],
@@ -2166,12 +2165,25 @@ function actorInfo(req, db) {
   return { type: "unknown", id: req.auth.id, name: "Unknown" };
 }
 
-app.post("/api/manager/cash-entries", requireManager, (req, res) => {
+// The entry and its photo arrive together (multipart). A card or cash expense is refused without a receipt photo, and a bank deposit without its bank slip, so nothing can be logged without proof.
+// The phone reads the numbers off the photo and sends them along; the server compares them with the amount that was typed and flags a mismatch for the owner.
+app.post("/api/manager/cash-entries", requireManager, (req, res, next) => receiptUpload.single("receipt")(req, res, next), (req, res) => {
+  const dropFile = () => { if (req.file) { try { fs.unlinkSync(path.join(PHOTOS_DIR, req.file.filename)); } catch (e) {} } };
+  const refuse = (code, body) => { dropFile(); return res.status(code).json(body); };
   const db = loadDB();
   const { type, amount, category, note, isOnline } = req.body;
-  if (!["cashIn", "cashOut", "cardExpense", "bankDeposit"].includes(type)) return res.status(400).json({ error: "Invalid entry type." });
+  if (!["cashIn", "cashOut", "cardExpense", "bankDeposit"].includes(type)) return refuse(400, { error: "Invalid entry type." });
   const amt = parseFloat(amount);
-  if (!amt || amt <= 0) return res.status(400).json({ error: "A real amount is required." });
+  if (!amt || amt <= 0) return refuse(400, { error: "A real amount is required." });
+  const isExp = type === "cashOut" || type === "cardExpense";
+  if ((isExp || type === "bankDeposit") && !req.file) return refuse(400, { error: isExp ? "A receipt photo is required. Take a photo of the receipt to save this expense." : "The bank slip photo is required. Take a photo of the slip to save this deposit." });
+  if (isExp) {
+    if (!String(note || "").trim()) return refuse(400, { error: "Write what it was for." });
+    if (!category || category === "Customer Payment") return refuse(400, { error: "Pick what it was for." });
+  }
+  let seen = []; try { seen = (JSON.parse(req.body.ocrAmounts || "[]") || []).map(Number).filter((n) => Number.isFinite(n) && n > 0 && n < 1e7).slice(0, 40); } catch (e) { seen = []; }
+  const ocrStatus = !req.file || type === "cashIn" ? "none" : seen.length === 0 ? "unreadable" : seen.some((n) => Math.abs(n - amt) < 0.005) ? "matched" : "mismatch";
+  const flagReason = ocrStatus === "mismatch" ? `Typed $${amt.toFixed(2)}, but that amount isn't on the ${type === "bankDeposit" ? "slip" : "receipt"} (it shows ${[...new Set(seen)].sort((a, b) => b - a).slice(0, 3).map((n) => "$" + n.toFixed(2)).join(", ")})` : "";
   const actor = actorInfo(req, db);
   // Two mistakes that wrecked the cash numbers: the same deposit entered twice (by two people), and a deposit far bigger
   // than the cash that has ever been recorded (a typo, or a total that isn't drawer cash). Neither is blocked outright,
@@ -2179,16 +2191,17 @@ app.post("/api/manager/cash-entries", requireManager, (req, res) => {
   if (!req.body.confirmDuplicate && amt >= 100 && (type === "bankDeposit" || type === "cashOut")) {
     const dayAgo36 = Date.now() - 36 * 3600 * 1000;
     const twin = db.cashEntries.find((e) => e.type === type && !e.autoFromJob && Math.abs((Number(e.amount) || 0) - amt) < 0.005 && Date.parse(e.timestamp) >= dayAgo36);
-    if (twin) return res.status(409).json({ needsConfirm: "duplicate", error: `${twin.enteredByName || "Someone"} already logged ${type === "bankDeposit" ? "a deposit" : "a cash-out"} of exactly $${amt.toFixed(2)} ${new Date(twin.timestamp).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}. This may be the same one entered twice.` });
+    if (twin) return refuse(409, { needsConfirm: "duplicate", error: `${twin.enteredByName || "Someone"} already logged ${type === "bankDeposit" ? "a deposit" : "a cash-out"} of exactly $${amt.toFixed(2)} ${new Date(twin.timestamp).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}. This may be the same one entered twice.` });
   }
   if (type === "bankDeposit" && !req.body.confirmOverdraw) {
     const sum = (t) => db.cashEntries.filter((e) => e.type === t && !(t === "bankDeposit" && e.notCash)).reduce((a, e) => a + (Number(e.amount) || 0), 0);
     const inDrawer = (Number(db.cashOpeningBalance) || 0) + sum("cashIn") - sum("cashOut") - sum("bankDeposit");
-    if (amt > Math.max(inDrawer, 0) + 0.005) return res.status(409).json({ needsConfirm: "overdraw", error: `A $${amt.toFixed(2)} deposit is more than the cash that has been recorded as coming in. Please check the amount for a typo, and that this is cash from the drawer.` });
+    if (amt > Math.max(inDrawer, 0) + 0.005) return refuse(409, { needsConfirm: "overdraw", error: `A $${amt.toFixed(2)} deposit is more than the cash that has been recorded as coming in. Please check the amount for a typo, and that this is cash from the drawer.` });
   }
   const entry = {
     id: newId(), type, amount: amt, category: category && CASH_CATEGORIES.includes(category) ? category : "Other",
-    note: (note || "").trim(), isOnline: !!isOnline, receiptPhoto: null,
+    note: (note || "").trim(), isOnline: isOnline === true || isOnline === "true", receiptPhoto: req.file ? req.file.filename : null,
+    receiptStore: String(req.body.receiptStore || "").slice(0, 60), receiptAmounts: seen.slice(0, 12), ocrStatus, flagged: !!flagReason, flagReason,
     enteredByType: actor.type, enteredById: actor.id, enteredByName: actor.name,
     timestamp: new Date().toISOString(),
   };
@@ -2646,6 +2659,23 @@ app.post("/api/cross-location/cleanup-fix", (req, res) => {
 // other cross-location routes. Uses the same function as the Payroll screen (teamPayrollLines), so the numbers are the ones you'd see there. For a period whose payroll
 // has already been run, it reports what the run recorded (that's what was paid, with its adjustments); otherwise the live figures plus any adjustments still waiting.
 const crossSecretOk = (req) => { const given = req.get("x-cross-secret") || req.query.secret; return !!given && given === CROSS_LOCATION_SECRET; };
+// Expenses and bank deposits for the owner's combined Owner area: one feed for every shop. Read-only; the receipt and slip photos are served below, but only ones that belong to an entry.
+app.get("/api/cross-location/cash-feed", (req, res) => {
+  if (!crossSecretOk(req)) return res.status(401).json({ error: "Wrong secret." });
+  const since = Date.parse(req.query.since || "") || Date.now() - 14 * 86400000, db = loadDB();
+  const entries = db.cashEntries.filter((e) => !e.autoFromJob && ["cardExpense", "cashOut", "bankDeposit"].includes(e.type) && Date.parse(e.timestamp) >= since).slice(0, 600).map((e) => ({
+    id: e.id, type: e.type, amount: Number(e.amount) || 0, category: catLabel(e.category), note: e.note || "", by: e.enteredByName || "", byType: e.enteredByType || "", timestamp: e.timestamp,
+    receiptFile: e.receiptPhoto || null, store: e.receiptStore || "", ocrStatus: e.ocrStatus || (e.receiptPhoto ? "old" : "none"), flagged: !!e.flagged, flagReason: e.flagReason || "",
+  }));
+  res.json({ ok: true, entries });
+});
+app.get("/api/cross-location/cash-photo/:file", (req, res) => {
+  if (!crossSecretOk(req)) return res.status(401).end();
+  const f = path.basename(String(req.params.file || "")), db = loadDB();
+  if (!db.cashEntries.some((e) => e.receiptPhoto === f)) return res.status(404).end();
+  const fp = path.join(PHOTOS_DIR, f); if (!fs.existsSync(fp)) return res.status(404).end();
+  res.sendFile(fp);
+});
 // The money collected, for the owner's combined revenue screen in the rep tracker. It is exactly the Dashboard's "Total revenue": jobs marked PAID, base price plus upsells, in the period.
 app.get("/api/cross-location/revenue", (req, res) => {
   if (!crossSecretOk(req)) return res.status(401).json({ error: "Bad secret." });

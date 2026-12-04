@@ -90,7 +90,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-03-cleanup";
+const UI_BUILD = "2026-12-04-receiptphoto";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -633,8 +633,8 @@ function renderBottomNav() {
     allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
     primaryKeys = ["owner-summary", "manager-jobs", "owner-sales", "owner-payroll"];
   } else if (session.role === "manager") {
-    allTabs = [["manager-jobs", "Job status"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["manager-cash", "Cash Log"], ["manager-performance", "My performance"], ["manager-shop", "Shop performance"]];
-    primaryKeys = ["manager-jobs", "owner-attendance", "owner-search", "manager-performance"];
+    allTabs = [["manager-jobs", "Job status"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["manager-cash", "Cash"], ["manager-performance", "My performance"], ["manager-shop", "Shop performance"]];
+    primaryKeys = ["manager-jobs", "owner-unpaid", "manager-cash", "owner-attendance"];
   } else if (session.role === "sales") {
     allTabs = [["sales-schedule", "My Bookings"], ["sales-fullschedule", "Full Schedule"], ["sales-performance", "My Performance"]];
     primaryKeys = allTabs.map((t) => t[0]);
@@ -1963,94 +1963,133 @@ function renderYearGrid(sales, yearStr) {
 // Shared entry-logging form - used by both the manager's Cash Log and the owner's Cash &
 // Expenses page, so logging works identically for everyone regardless of role.
 function renderCashEntryForm(onSaved) {
-  const CATEGORIES = ["Customer Payment", "Film & materials", "Shop supplies", "Tools & equipment", "Rent & utilities", "Payroll & labor", "Marketing", "Vehicle & fuel", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Meals & misc", "Other"];
-  let selectedType = "cashOut";
-  const amountInput = el("input", { type: "number", placeholder: "0.00", style: "max-width:140px" });
-  const categorySelect = el("select", {}, CATEGORIES.map((c) => el("option", { value: c, text: c })));
-  // "Customer Payment" is the category for money coming IN. It used to be the first (default) choice for everything, so
-  // cash-outs and deposits were quietly filed under it. Money going out now starts on "Other".
-  categorySelect.value = "Other";
-  const noteInput = el("input", { placeholder: "What was it for?", style: "width:100%" });
-  const onlineCheck = el("input", { type: "checkbox" });
-  const receiptInput = el("input", { type: "file", accept: "image/*", style: "display:none" });
-  const receiptLabel = el("span", { class: "muted", style: "font-size:12px", text: "No receipt attached" });
-  let pendingReceiptFile = null;
-  receiptInput.addEventListener("change", () => {
-    pendingReceiptFile = receiptInput.files[0] || null;
-    receiptLabel.textContent = pendingReceiptFile ? pendingReceiptFile.name : "No receipt attached";
-  });
-
-  const typeBtns = {};
-  function updateFieldVisibility() {
-    const isDeposit = selectedType === "bankDeposit";
-    categoryField.style.display = isDeposit ? "none" : "";
-    onlineField.style.display = isDeposit ? "none" : "";
-    noteLabel.textContent = isDeposit ? "Reference / notes (optional)" : "What was it for";
-    receiptBtn.textContent = isDeposit ? "Attach bank deposit receipt" : "Attach receipt";
+  // Photo first. Snap the receipt (or bank slip), the phone reads the amount off it, the person confirms it or types it, taps what it was for, and saves.
+  // A card or cash expense can't be saved without a receipt photo and a bank deposit can't be saved without its slip. The server compares the typed amount with the
+  // numbers read off the photo and flags a mismatch for the owner.
+  const wrap = el("div", { class: "card" });
+  let mode = "expense", doneMsg = null;
+  const secondary = [["deposit", "Log a bank deposit"], ["cashin", "Log cash received"]];
+  function draw() {
+    wrap.innerHTML = "";
+    if (doneMsg) wrap.appendChild(el("div", { style: `font-size:13px;margin-bottom:12px;padding:10px;border-radius:10px;border:1px solid var(--border);color:${doneMsg.warn ? "var(--warn)" : "var(--green,#3ecf8e)"}`, text: doneMsg.text }));
+    wrap.appendChild(mode === "cashin" ? cashInForm() : photoForm(mode));
+    const links = el("div", { style: "display:flex;justify-content:center;gap:20px;margin-top:12px;flex-wrap:wrap" });
+    [["expense", "Log an expense"], ...secondary].filter(([k]) => k !== mode).forEach(([k, t]) => links.appendChild(el("button", { class: "ghost", style: "font-size:13px;border:0;background:none;color:var(--acc)", text: t, onclick: () => { mode = k; doneMsg = null; draw(); } })));
+    wrap.appendChild(links);
   }
-  function typeBtn(value, label) {
-    const btn = el("button", {
-      class: "tab-btn" + (value === selectedType ? " active" : ""),
-      style: "flex:1",
-      onclick: () => {
-        selectedType = value;
-        categorySelect.value = value === "cashIn" ? "Customer Payment" : "Other";
-        Object.values(typeBtns).forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        updateFieldVisibility();
-      },
-      text: label,
+  const label = (t) => el("div", { style: "font-size:13px;font-weight:600;margin:0 0 8px" }, [el("span", { text: t })]);
+  const bigBtn = (t, onclick, style) => el("button", { class: "primary", style: "min-height:50px;width:100%;font-size:15px;" + (style || ""), text: t, onclick });
+  const section = (kids) => el("div", { style: "margin-bottom:16px" }, kids);
+  function cashInForm() {
+    const amt = el("input", { type: "number", inputmode: "decimal", step: "0.01", placeholder: "0.00", style: "font-size:24px;font-weight:700;width:100%;min-height:54px" });
+    const note = el("input", { placeholder: "Who paid / which job (optional)", style: "width:100%" }), err = el("div", { style: "color:var(--red);font-size:13px;min-height:16px;margin-bottom:6px" });
+    const save = bigBtn("Save", async () => {
+      err.textContent = ""; const a = parseFloat(amt.value); if (!(a > 0)) { err.textContent = "Type the amount first."; return; }
+      save.disabled = true;
+      try { const fd = new FormData(); fd.append("type", "cashIn"); fd.append("amount", String(a)); fd.append("category", "Customer Payment"); fd.append("note", note.value); await api("/api/manager/cash-entries", { method: "POST", headers: {}, body: fd }); doneMsg = { text: "Saved." }; draw(); onSaved(); }
+      catch (e) { err.textContent = e.message || "Couldn't save that."; } finally { save.disabled = false; }
     });
-    typeBtns[value] = btn;
-    return btn;
+    return el("div", {}, [el("h3", { style: "margin:0 0 12px", text: "Cash received" }), section([label("How much"), amt]), section([label("Details"), note]), err, save]);
   }
-
-  const categoryField = el("div", { class: "field" }, [el("label", { text: "Category" }), categorySelect]);
-  const onlineField = el("div", { style: "display:flex;align-items:center;gap:8px;margin:8px 0" }, [onlineCheck, el("span", { style: "font-size:13px", text: "Bought online" })]);
-  const receiptBtn = el("button", { class: "ghost", onclick: () => receiptInput.click(), text: "Attach receipt" });
-  const noteLabel = el("label", { text: "What was it for" });
-  updateFieldVisibility();
-
-  return el("div", { class: "card" }, [
-    el("div", { style: "font-weight:500;margin-bottom:10px", text: "Log an expense" }),
-    el("div", { style: "display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap" }, [
-      typeBtn("cashOut", "Cash out"), typeBtn("cardExpense", "Card expense"), typeBtn("cashIn", "Cash in"), typeBtn("bankDeposit", "Bank Deposit"),
-    ]),
-    el("div", { class: "field" }, [el("label", { text: "Amount" }), amountInput]),
-    categoryField,
-    el("div", { class: "field" }, [noteLabel, noteInput]),
-    onlineField,
-    el("div", { style: "display:flex;align-items:center;gap:8px;margin-bottom:12px" }, [
-      receiptBtn,
-      receiptLabel, receiptInput,
-    ]),
-    el("button", { class: "primary", onclick: async () => {
-      if (!amountInput.value || parseFloat(amountInput.value) <= 0) { alert("Enter a real amount first."); return; }
-      // The server pushes back on a deposit that looks like a repeat of one just logged, or that is bigger than all the cash
-      // recorded so far. Ask the person, and only save it if they say it's right.
-      let flags = {}, entry = null;
-      for (let attempt = 0; attempt < 3 && !entry; attempt++) {
-        try {
-          entry = await api("/api/manager/cash-entries", { method: "POST", body: JSON.stringify({
-            type: selectedType, amount: amountInput.value, category: selectedType === "bankDeposit" ? "Other" : categorySelect.value, note: noteInput.value, isOnline: onlineCheck.checked, ...flags,
-          }) });
-        } catch (err) {
-          const kind = err.data && err.data.needsConfirm;
-          if (!kind) { alert(err.message || "Couldn't save that."); return; }
-          if (!confirm(`${err.data.error}\n\nSave it anyway?`)) return;
-          flags = { ...flags, [kind === "duplicate" ? "confirmDuplicate" : "confirmOverdraw"]: true };
+  function photoForm(kind) {
+    const isDep = kind === "deposit", what = isDep ? "bank slip" : "receipt";
+    let file = null, previewUrl = null, read = null, amountMode = null, category = "", paid = "card", showOther = false, details = "";
+    const fileInput = el("input", { type: "file", accept: "image/*", capture: "environment", style: "display:none" });
+    const typed = el("input", { type: "number", inputmode: "decimal", step: "0.01", placeholder: "0.00", style: "font-size:24px;font-weight:700;width:100%;min-height:54px" });
+    const noteInput = el("input", { placeholder: isDep ? "Notes (optional)" : "e.g. towels and squeegees for the tint bay", style: "width:100%" });
+    const otherSel = el("select", { style: "width:100%;margin-top:8px" }, [el("option", { value: "", text: "Pick..." }), ...["Rent & utilities", "Payroll & labor", "Marketing", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Other"].map((c) => el("option", { value: c, text: c }))]);
+    const errBox = el("div", { role: "alert", style: "color:var(--red);font-size:13px;min-height:16px;margin-bottom:8px" });
+    const body = el("div");
+    noteInput.addEventListener("input", () => { details = noteInput.value; });
+    typed.addEventListener("input", () => { errBox.textContent = ""; });
+    otherSel.addEventListener("change", () => { category = otherSel.value; errBox.textContent = ""; paint(); });
+    fileInput.addEventListener("change", async () => {
+      const f = fileInput.files[0]; if (!f) return; file = f; errBox.textContent = ""; amountMode = null; typed.value = "";
+      if (previewUrl) URL.revokeObjectURL(previewUrl); previewUrl = URL.createObjectURL(f); read = { status: "reading" }; paint();
+      const r = await window.ReceiptReader.read(f);
+      if (file !== f) return;                                     // they retook it while this was reading
+      read = r.ok ? { status: "done", ...r } : { status: "failed" };
+      if (!isDep && r.ok && r.suggested && !category) category = r.suggested;
+      paint();
+    });
+    const amountNow = () => (amountMode === "confirmed" && read && read.total) ? read.total : parseFloat(typed.value);
+    function chip(text, value, on, onclick) { return el("button", { class: "tab-btn", style: `min-height:46px;font-size:13.5px;border:1px solid ${on ? "var(--acc)" : "var(--border)"};background:${on ? "var(--cardAlt)" : "transparent"};color:var(--text);${on ? "font-weight:600;" : ""}`, text, onclick }); }
+    function paint() {
+      body.innerHTML = "";
+      // 1. photo
+      const photoBox = file
+        ? el("div", { style: "display:flex;align-items:center;gap:12px;padding:10px;border:1px solid var(--green,#3ecf8e);border-radius:12px" }, [el("img", { src: previewUrl, alt: "", style: "width:62px;height:88px;object-fit:cover;border-radius:4px" }), el("div", {}, [el("div", { style: "color:var(--green,#3ecf8e);font-weight:600;margin-bottom:6px", text: "Photo attached" }), el("button", { class: "ghost", style: "font-size:13px", text: "Retake", onclick: () => fileInput.click() })])])
+        : bigBtn(isDep ? "Take a photo of the bank slip" : "Take a photo of the receipt", () => fileInput.click());
+      body.appendChild(section([label("1. Snap the " + what), photoBox, file ? null : el("div", { class: "muted", style: "font-size:12px;margin-top:6px", text: "Required. You can't save without it." }) ]));
+      // 2. amount
+      const amtKids = [label("2. Check the amount")];
+      if (!file) amtKids.push(el("div", { class: "muted", style: "font-size:13px", text: `Take the ${what} photo first.` }));
+      else if (read && read.status === "reading") amtKids.push(el("div", { class: "muted", style: "font-size:13px", text: `Reading the ${what}... (the first time can take 20 seconds)` }));
+      else if (amountMode === "confirmed") amtKids.push(el("div", { style: "display:flex;justify-content:space-between;align-items:baseline;padding:12px;border:1px solid var(--green,#3ecf8e);border-radius:12px" }, [el("div", { style: "font-size:26px;font-weight:700", text: money(read.total) }), el("button", { class: "ghost", style: "font-size:13px", text: "Change", onclick: () => { amountMode = "typing"; typed.value = String(read.total); paint(); typed.focus(); } })]));
+      else if (read && read.status === "done" && read.total && amountMode !== "typing") {
+        amtKids.push(el("div", { style: "padding:12px;border:1px solid var(--border);border-radius:12px" }, [
+          el("div", { class: "muted", style: "font-size:13px;margin-bottom:8px", text: `We read this from your ${what}:` }),
+          el("div", { style: "display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px" }, [el("div", { style: "font-size:14px", text: read.store || "" }), el("div", { style: "font-size:26px;font-weight:700", text: money(read.total) })]),
+          el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:8px" }, [bigBtn("Yes, that's right", () => { amountMode = "confirmed"; errBox.textContent = ""; paint(); }, "background:var(--green,#3ecf8e);color:#07140e;min-height:48px"), el("button", { class: "ghost", style: "min-height:48px;border:1px solid var(--border)", text: "No, I'll type it", onclick: () => { amountMode = "typing"; paint(); typed.focus(); } })]),
+        ]));
+      } else {
+        amtKids.push(el("div", { class: "muted", style: "font-size:13px;margin-bottom:8px", text: read && read.status === "done" ? `We couldn't find a total on the ${what}. Type the amount.` : (read && read.status === "failed" ? `We couldn't read the ${what}. Type the amount. It will be marked as not checked.` : "Type the amount.") }));
+        amtKids.push(typed);
+      }
+      body.appendChild(section(amtKids));
+      // 3. what for / 4. paid with (expenses only)
+      if (!isDep) {
+        const main = [["Film & materials", "Film"], ["Shop supplies", "Supplies"], ["Tools & equipment", "Tools"], ["Meals & misc", "Meals"]];
+        const grid = el("div", { style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px" }, main.map(([v, t]) => chip(t, v, category === v, () => { category = v; showOther = false; otherSel.value = ""; errBox.textContent = ""; paint(); })));
+        const otherOn = showOther || (category && !main.some(([v]) => v === category));
+        grid.appendChild(chip("Other...", "", otherOn, () => { showOther = true; if (main.some(([v]) => v === category)) category = ""; paint(); }));
+        const catKids = [label("3. What was it for"), grid];
+        if (otherOn) { otherSel.value = main.some(([v]) => v === category) ? "" : category; catKids.push(otherSel); }
+        if (read && read.suggested && category === read.suggested) catKids.push(el("div", { style: "font-size:12px;color:var(--acc);margin-top:6px", text: `Suggested from the store name: ${main.find(([v]) => v === category) ? main.find(([v]) => v === category)[1] : category}. Tap another to change it.` }));
+        body.appendChild(section(catKids));
+        body.appendChild(section([label("4. Paid with"), el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:8px" }, [chip("Company card", "card", paid === "card", () => { paid = "card"; paint(); }), chip("Cash from drawer", "cash", paid === "cash", () => { paid = "cash"; paint(); })])]));
+      }
+      body.appendChild(section([label(isDep ? "3. Notes (optional)" : "5. Details"), noteInput]));
+    }
+    paint();
+    const save = bigBtn(isDep ? "Save deposit" : "Save expense", async () => {
+      errBox.textContent = "";
+      if (!file) { errBox.textContent = `You can't save this without a ${what}. Take a photo of the ${what} first.`; return; }
+      if (read && read.status === "reading") { errBox.textContent = `Still reading the ${what}. Give it a few seconds.`; return; }
+      if (read && read.status === "done" && read.total && !amountMode) { errBox.textContent = "Tap \"Yes, that's right\" or \"No, I'll type it\" for the amount."; return; }
+      const amt = amountNow(); if (!(amt > 0)) { errBox.textContent = "Type the amount first."; return; }
+      if (!isDep) {
+        if (!category) { errBox.textContent = "Pick what it was for."; return; }
+        if (!details.trim()) { errBox.textContent = "Write what it was for."; return; }
+      }
+      save.disabled = true;
+      try {
+        const small = await window.ReceiptReader.shrink(file, 2000, 0.85), upload = small && small.blob ? new File([small.blob], "receipt.jpg", { type: "image/jpeg" }) : file;
+        let flags = {}, entry = null;
+        for (let attempt = 0; attempt < 3 && !entry; attempt++) {
+          try {
+            const fd = new FormData();
+            fd.append("type", isDep ? "bankDeposit" : (paid === "card" ? "cardExpense" : "cashOut")); fd.append("amount", String(amt)); fd.append("category", isDep ? "Other" : category); fd.append("note", details);
+            fd.append("ocrAmounts", JSON.stringify(read && read.status === "done" ? read.amounts || [] : [])); fd.append("receiptStore", read && read.store ? read.store : "");
+            Object.keys(flags).forEach((k) => fd.append(k, "true")); fd.append("receipt", upload);
+            entry = await api("/api/manager/cash-entries", { method: "POST", headers: {}, body: fd });
+          } catch (err) {
+            const kind2 = err.data && err.data.needsConfirm;
+            if (!kind2) { errBox.textContent = err.message || "Couldn't save that."; return; }
+            if (!confirm(`${err.data.error}\n\nSave it anyway?`)) return;
+            flags = { ...flags, [kind2 === "duplicate" ? "confirmDuplicate" : "confirmOverdraw"]: true };
+          }
         }
-      }
-      if (!entry) return;
-      if (pendingReceiptFile) {
-        const formData = new FormData();
-        formData.append("receipt", pendingReceiptFile);
-        await fetch(`/api/manager/cash-entries/${entry.id}/receipt`, { method: "POST", body: formData, credentials: "same-origin" });
-      }
-      amountInput.value = ""; noteInput.value = ""; onlineCheck.checked = false; pendingReceiptFile = null; receiptLabel.textContent = "No receipt attached";
-      onSaved();
-    }, text: "Save entry" }),
-  ]);
+        if (!entry) return;
+        doneMsg = entry.ocrStatus === "mismatch" ? { warn: true, text: `Saved. The amount you typed isn't on the ${what}, so this was flagged for the owner to review.` } : entry.ocrStatus === "unreadable" ? { warn: true, text: `Saved. The ${what} photo couldn't be read, so the amount wasn't checked.` } : { text: "Saved." };
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        draw(); onSaved();
+      } finally { save.disabled = false; }
+    });
+    return el("div", {}, [el("h3", { style: "margin:0 0 12px", text: isDep ? "Bank deposit" : "New expense" }), fileInput, body, errBox, save]);
+  }
+  draw();
+  return wrap;
 }
 
 // The exact gap between "Shown up" and "Total revenue" on the dashboard, made visible
@@ -2247,7 +2286,7 @@ function renderCashAudit(a, reload) {
 
 // Owner Cash & Expenses — full visibility across every manager, real totals, editable.
 // ---------- Cash & Expenses: grouped by what it is, not one long list ----------
-const CASH_CHOICES = ["Film & materials", "Shop supplies", "Tools & equipment", "Rent & utilities", "Payroll & labor", "Marketing", "Vehicle & fuel", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Meals & misc", "Other"];
+const CASH_CHOICES = ["Film & materials", "Shop supplies", "Tools & equipment", "Rent & utilities", "Payroll & labor", "Marketing", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Meals & misc", "Other"];
 const cashDay = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 const cashDayLabel = (ymd) => new Date(ymd + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 const cashTime = (iso) => new Date(iso).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
