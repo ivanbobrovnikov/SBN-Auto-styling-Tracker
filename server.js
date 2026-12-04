@@ -6645,8 +6645,8 @@ if (STAGING) {
     ["Alex", "Zach", "Camilo"].forEach((n, k) => db.employees.push({ id: newId(), initials: n.slice(0, 2).toUpperCase(), name: n, commissionRate: 10, walkInCommissionRate: 5, pinHash: hash("30" + k + "0"), payType: null, salaryPerPeriod: 0, hourlyRate: 0, carCommissionRate: 0 }));
     db.salesReps.push({ id: newId(), name: "Test Rep", initials: "TR", pinHash: hash("4444"), commissionRate: 5, afterHoursCommissionRate: 5 });
     const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-    [["09:00", "2024 Ford F-150", "Tom Reyes", "5550101", "Window Tint", 250], ["11:00", "2019 Honda Civic", "Nina Patel", "5550102", "Window Tint", 180], ["13:30", "2022 Audi Q5", "Marcus Hall", "5550103", "Ceramic Coating", 600], ["16:00", "2026 BMW X3", "Patrice Dewar", "5550104", "Window Tint", 250]].forEach(([t, car, cust, ph, svc, price], k) => {
-      try { upsertSaleFromGHL(db, { date: `${day}T${t}:00`, customerName: cust, customerPhone: "(954) " + ph.slice(0, 3) + "-" + ph.slice(3) + "0", contactId: "test-contact-" + k, car, employeeName: "", salesRepName: "Test Rep", baseService: svc, basePrice: price, ghlOpportunityId: "test-opp-" + k, appointmentId: "test-appt-" + k }); } catch (e) { console.error("seed job failed:", e.message); }
+    [["09:00", "2024 Ford F-150", "Tom Reyes", "5550", "Window Tint", 250], ["11:00", "2019 Honda Civic", "Nina Patel", "5551", "Window Tint", 180], ["13:30", "2022 Audi Q5", "Marcus Hall", "5552", "Ceramic Coating", 600], ["16:00", "2026 BMW X3", "Patrice Dewar", "5553", "Window Tint", 250]].forEach(([t, car, cust, ph, svc, price], k) => {
+      try { upsertSaleFromGHL(db, { date: `${day}T${t}:00`, customerName: cust, customerPhone: "(954) 555-" + ph, contactId: "test-contact-" + k, car, employeeName: "", salesRepName: "Test Rep", baseService: svc, basePrice: price, ghlOpportunityId: "test-opp-" + k, appointmentId: "test-appt-" + k }); } catch (e) { console.error("seed job failed:", e.message); }
     });
     saveDB(db); console.log("TEST SITE: made fake staff and jobs. Owner PIN 1234, manager 2222, techs 3000/3010/3020, rep 4444.");
   }
