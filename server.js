@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-04-cashsimple";
+const BUILD = "2026-12-03-cleanup";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -2166,20 +2166,12 @@ function actorInfo(req, db) {
   return { type: "unknown", id: req.auth.id, name: "Unknown" };
 }
 
-// The entry and its receipt photo arrive together (multipart). An expense (card or cash) is refused without a photo, so nothing can be logged without a receipt.
-app.post("/api/manager/cash-entries", requireManager, (req, res, next) => receiptUpload.single("receipt")(req, res, next), (req, res) => {
-  const dropFile = () => { if (req.file) { try { fs.unlinkSync(path.join(PHOTOS_DIR, req.file.filename)); } catch (e) {} } };
-  const refuse = (code, body) => { dropFile(); return res.status(code).json(body); };
+app.post("/api/manager/cash-entries", requireManager, (req, res) => {
   const db = loadDB();
   const { type, amount, category, note, isOnline } = req.body;
-  if (!["cashIn", "cashOut", "cardExpense", "bankDeposit"].includes(type)) return refuse(400, { error: "Invalid entry type." });
+  if (!["cashIn", "cashOut", "cardExpense", "bankDeposit"].includes(type)) return res.status(400).json({ error: "Invalid entry type." });
   const amt = parseFloat(amount);
-  if (!amt || amt <= 0) return refuse(400, { error: "A real amount is required." });
-  if (type === "cashOut" || type === "cardExpense") {
-    if (!req.file) return refuse(400, { error: "A receipt photo is required. Take a photo of the receipt to save this expense." });
-    if (!String(note || "").trim()) return refuse(400, { error: "Write what it was for." });
-    if (!category || category === "Customer Payment") return refuse(400, { error: "Pick what it was for." });
-  }
+  if (!amt || amt <= 0) return res.status(400).json({ error: "A real amount is required." });
   const actor = actorInfo(req, db);
   // Two mistakes that wrecked the cash numbers: the same deposit entered twice (by two people), and a deposit far bigger
   // than the cash that has ever been recorded (a typo, or a total that isn't drawer cash). Neither is blocked outright,
@@ -2187,16 +2179,16 @@ app.post("/api/manager/cash-entries", requireManager, (req, res, next) => receip
   if (!req.body.confirmDuplicate && amt >= 100 && (type === "bankDeposit" || type === "cashOut")) {
     const dayAgo36 = Date.now() - 36 * 3600 * 1000;
     const twin = db.cashEntries.find((e) => e.type === type && !e.autoFromJob && Math.abs((Number(e.amount) || 0) - amt) < 0.005 && Date.parse(e.timestamp) >= dayAgo36);
-    if (twin) return refuse(409, { needsConfirm: "duplicate", error: `${twin.enteredByName || "Someone"} already logged ${type === "bankDeposit" ? "a deposit" : "a cash-out"} of exactly $${amt.toFixed(2)} ${new Date(twin.timestamp).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}. This may be the same one entered twice.` });
+    if (twin) return res.status(409).json({ needsConfirm: "duplicate", error: `${twin.enteredByName || "Someone"} already logged ${type === "bankDeposit" ? "a deposit" : "a cash-out"} of exactly $${amt.toFixed(2)} ${new Date(twin.timestamp).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}. This may be the same one entered twice.` });
   }
   if (type === "bankDeposit" && !req.body.confirmOverdraw) {
     const sum = (t) => db.cashEntries.filter((e) => e.type === t && !(t === "bankDeposit" && e.notCash)).reduce((a, e) => a + (Number(e.amount) || 0), 0);
     const inDrawer = (Number(db.cashOpeningBalance) || 0) + sum("cashIn") - sum("cashOut") - sum("bankDeposit");
-    if (amt > Math.max(inDrawer, 0) + 0.005) return refuse(409, { needsConfirm: "overdraw", error: `A $${amt.toFixed(2)} deposit is more than the cash that has been recorded as coming in. Please check the amount for a typo, and that this is cash from the drawer.` });
+    if (amt > Math.max(inDrawer, 0) + 0.005) return res.status(409).json({ needsConfirm: "overdraw", error: `A $${amt.toFixed(2)} deposit is more than the cash that has been recorded as coming in. Please check the amount for a typo, and that this is cash from the drawer.` });
   }
   const entry = {
     id: newId(), type, amount: amt, category: category && CASH_CATEGORIES.includes(category) ? category : "Other",
-    note: (note || "").trim(), isOnline: isOnline === true || isOnline === "true", receiptPhoto: req.file ? req.file.filename : null,
+    note: (note || "").trim(), isOnline: !!isOnline, receiptPhoto: null,
     enteredByType: actor.type, enteredById: actor.id, enteredByName: actor.name,
     timestamp: new Date().toISOString(),
   };

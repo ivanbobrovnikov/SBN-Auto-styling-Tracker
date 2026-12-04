@@ -90,7 +90,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-04-cashsimple";
+const UI_BUILD = "2026-12-03-cleanup";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -633,8 +633,8 @@ function renderBottomNav() {
     allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
     primaryKeys = ["owner-summary", "manager-jobs", "owner-sales", "owner-payroll"];
   } else if (session.role === "manager") {
-    allTabs = [["manager-jobs", "Job status"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["manager-cash", "Cash & Expenses"], ["manager-performance", "My performance"], ["manager-shop", "Shop performance"]];
-    primaryKeys = ["manager-jobs", "owner-unpaid", "manager-cash", "owner-attendance"];
+    allTabs = [["manager-jobs", "Job status"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["manager-cash", "Cash Log"], ["manager-performance", "My performance"], ["manager-shop", "Shop performance"]];
+    primaryKeys = ["manager-jobs", "owner-attendance", "owner-search", "manager-performance"];
   } else if (session.role === "sales") {
     allTabs = [["sales-schedule", "My Bookings"], ["sales-fullschedule", "Full Schedule"], ["sales-performance", "My Performance"]];
     primaryKeys = allTabs.map((t) => t[0]);
@@ -1963,80 +1963,93 @@ function renderYearGrid(sales, yearStr) {
 // Shared entry-logging form - used by both the manager's Cash Log and the owner's Cash &
 // Expenses page, so logging works identically for everyone regardless of role.
 function renderCashEntryForm(onSaved) {
-  // One simple form: pick what happened, type the amount, say what it was for, photograph the receipt. An expense needs a category, a description and a receipt photo
-  // (or "no receipt" with the reason in the description), so nothing reaches the owner as "Other" with no explanation.
-  const CATEGORIES = ["Film & materials", "Shop supplies", "Tools & equipment", "Rent & utilities", "Payroll & labor", "Marketing", "Vehicle & fuel", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Meals & misc", "Other"];
-  const KINDS = [["cardExpense", "Spent on card"], ["cashOut", "Spent cash"], ["bankDeposit", "Bank deposit"], ["cashIn", "Cash received"]];
-  let selectedType = "cardExpense", pendingReceiptFile = null;
-  const amountInput = el("input", { type: "number", inputmode: "decimal", step: "0.01", placeholder: "0.00", style: "font-size:22px;font-weight:700;max-width:180px" });
-  const categorySelect = el("select", {}, [el("option", { value: "", text: "Pick what it was for..." }), ...CATEGORIES.map((c) => el("option", { value: c, text: c }))]);
-  const noteInput = el("input", { placeholder: "", style: "width:100%" });
-  const noteLabel = el("label", { text: "" });
-  const receiptInput = el("input", { type: "file", accept: "image/*", capture: "environment", style: "display:none" });
-  const receiptBtn = el("button", { type: "button", class: "primary", style: "min-height:46px;width:100%;font-size:15px", onclick: () => receiptInput.click(), text: "Take a photo of the receipt" });
-  const receiptLabel = el("div", { class: "muted", style: "font-size:12.5px;margin-top:6px", text: "" });
-  const errBox = el("div", { style: "color:var(--red);font-size:13px;min-height:16px;margin-bottom:6px" });
-  receiptInput.addEventListener("change", () => { pendingReceiptFile = receiptInput.files[0] || null; errBox.textContent = ""; paint(); });
-  const kindBtns = {};
-  const isExpense = () => selectedType === "cardExpense" || selectedType === "cashOut";
-  const categoryField = el("div", { class: "field" }, [el("label", { text: "What was it for" }), categorySelect]);
-  const receiptField = el("div", { style: "margin-bottom:12px" }, [receiptBtn, receiptLabel, receiptInput]);
-  function paint() {
-    const ex = isExpense();
-    categoryField.style.display = ex ? "" : "none";
-    receiptField.style.display = ex || selectedType === "bankDeposit" ? "" : "none";
-    noteLabel.textContent = ex ? "Details (what, which car or job)" : selectedType === "bankDeposit" ? "Notes (optional)" : "Who paid / which job (optional)";
-    noteInput.placeholder = ex ? "e.g. 3 rolls 5% film for the BMW" : "";
-    receiptBtn.textContent = selectedType === "bankDeposit" ? (pendingReceiptFile ? "Change the deposit slip photo" : "Photo of the deposit slip (optional)") : (pendingReceiptFile ? "Change the receipt photo" : "Take a photo of the receipt");
-    receiptLabel.textContent = pendingReceiptFile ? "Photo attached: " + pendingReceiptFile.name : (ex ? "A receipt photo is required to save." : "");
-    receiptLabel.style.color = pendingReceiptFile ? "var(--green)" : "";
-    Object.entries(kindBtns).forEach(([k, b]) => b.classList.toggle("active", k === selectedType));
+  const CATEGORIES = ["Customer Payment", "Film & materials", "Shop supplies", "Tools & equipment", "Rent & utilities", "Payroll & labor", "Marketing", "Vehicle & fuel", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Meals & misc", "Other"];
+  let selectedType = "cashOut";
+  const amountInput = el("input", { type: "number", placeholder: "0.00", style: "max-width:140px" });
+  const categorySelect = el("select", {}, CATEGORIES.map((c) => el("option", { value: c, text: c })));
+  // "Customer Payment" is the category for money coming IN. It used to be the first (default) choice for everything, so
+  // cash-outs and deposits were quietly filed under it. Money going out now starts on "Other".
+  categorySelect.value = "Other";
+  const noteInput = el("input", { placeholder: "What was it for?", style: "width:100%" });
+  const onlineCheck = el("input", { type: "checkbox" });
+  const receiptInput = el("input", { type: "file", accept: "image/*", style: "display:none" });
+  const receiptLabel = el("span", { class: "muted", style: "font-size:12px", text: "No receipt attached" });
+  let pendingReceiptFile = null;
+  receiptInput.addEventListener("change", () => {
+    pendingReceiptFile = receiptInput.files[0] || null;
+    receiptLabel.textContent = pendingReceiptFile ? pendingReceiptFile.name : "No receipt attached";
+  });
+
+  const typeBtns = {};
+  function updateFieldVisibility() {
+    const isDeposit = selectedType === "bankDeposit";
+    categoryField.style.display = isDeposit ? "none" : "";
+    onlineField.style.display = isDeposit ? "none" : "";
+    noteLabel.textContent = isDeposit ? "Reference / notes (optional)" : "What was it for";
+    receiptBtn.textContent = isDeposit ? "Attach bank deposit receipt" : "Attach receipt";
   }
-  const kindGrid = el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px" }, KINDS.map(([v, l]) => {
-    const b = el("button", { type: "button", class: "tab-btn", style: "min-height:46px;font-size:14.5px;border:1px solid var(--border)", text: l, onclick: () => { selectedType = v; errBox.textContent = ""; paint(); } });
-    kindBtns[v] = b; return b;
-  }));
-  paint();
-  const saveBtn = el("button", { class: "primary", style: "width:100%;min-height:48px;font-size:16px", text: "Save", onclick: async () => {
-    errBox.textContent = "";
-    const amt = parseFloat(amountInput.value);
-    if (!(amt > 0)) { errBox.textContent = "Type the amount first."; return; }
-    if (isExpense()) {
-      if (!categorySelect.value) { errBox.textContent = "Pick what it was for."; return; }
-      if (!noteInput.value.trim()) { errBox.textContent = "Write what it was for."; return; }
-      if (!pendingReceiptFile) { errBox.textContent = "You can't save this without a receipt. Take a photo of the receipt first."; return; }
-    }
-    saveBtn.disabled = true;
-    try {
-      // The server pushes back on a deposit that looks like a repeat, or is bigger than all the cash on record. Ask, and save only if they say it's right.
+  function typeBtn(value, label) {
+    const btn = el("button", {
+      class: "tab-btn" + (value === selectedType ? " active" : ""),
+      style: "flex:1",
+      onclick: () => {
+        selectedType = value;
+        categorySelect.value = value === "cashIn" ? "Customer Payment" : "Other";
+        Object.values(typeBtns).forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        updateFieldVisibility();
+      },
+      text: label,
+    });
+    typeBtns[value] = btn;
+    return btn;
+  }
+
+  const categoryField = el("div", { class: "field" }, [el("label", { text: "Category" }), categorySelect]);
+  const onlineField = el("div", { style: "display:flex;align-items:center;gap:8px;margin:8px 0" }, [onlineCheck, el("span", { style: "font-size:13px", text: "Bought online" })]);
+  const receiptBtn = el("button", { class: "ghost", onclick: () => receiptInput.click(), text: "Attach receipt" });
+  const noteLabel = el("label", { text: "What was it for" });
+  updateFieldVisibility();
+
+  return el("div", { class: "card" }, [
+    el("div", { style: "font-weight:500;margin-bottom:10px", text: "Log an expense" }),
+    el("div", { style: "display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap" }, [
+      typeBtn("cashOut", "Cash out"), typeBtn("cardExpense", "Card expense"), typeBtn("cashIn", "Cash in"), typeBtn("bankDeposit", "Bank Deposit"),
+    ]),
+    el("div", { class: "field" }, [el("label", { text: "Amount" }), amountInput]),
+    categoryField,
+    el("div", { class: "field" }, [noteLabel, noteInput]),
+    onlineField,
+    el("div", { style: "display:flex;align-items:center;gap:8px;margin-bottom:12px" }, [
+      receiptBtn,
+      receiptLabel, receiptInput,
+    ]),
+    el("button", { class: "primary", onclick: async () => {
+      if (!amountInput.value || parseFloat(amountInput.value) <= 0) { alert("Enter a real amount first."); return; }
+      // The server pushes back on a deposit that looks like a repeat of one just logged, or that is bigger than all the cash
+      // recorded so far. Ask the person, and only save it if they say it's right.
       let flags = {}, entry = null;
       for (let attempt = 0; attempt < 3 && !entry; attempt++) {
         try {
-          const fd = new FormData();
-          fd.append("type", selectedType); fd.append("amount", String(amt)); fd.append("category", isExpense() ? categorySelect.value : (selectedType === "cashIn" ? "Customer Payment" : "Other")); fd.append("note", noteInput.value);
-          Object.keys(flags).forEach((k) => fd.append(k, "true"));
-          if (pendingReceiptFile) fd.append("receipt", pendingReceiptFile);
-          entry = await api("/api/manager/cash-entries", { method: "POST", headers: {}, body: fd });
+          entry = await api("/api/manager/cash-entries", { method: "POST", body: JSON.stringify({
+            type: selectedType, amount: amountInput.value, category: selectedType === "bankDeposit" ? "Other" : categorySelect.value, note: noteInput.value, isOnline: onlineCheck.checked, ...flags,
+          }) });
         } catch (err) {
           const kind = err.data && err.data.needsConfirm;
-          if (!kind) { errBox.textContent = err.message || "Couldn't save that."; return; }
+          if (!kind) { alert(err.message || "Couldn't save that."); return; }
           if (!confirm(`${err.data.error}\n\nSave it anyway?`)) return;
           flags = { ...flags, [kind === "duplicate" ? "confirmDuplicate" : "confirmOverdraw"]: true };
         }
       }
       if (!entry) return;
-      amountInput.value = ""; noteInput.value = ""; categorySelect.value = ""; pendingReceiptFile = null; receiptInput.value = ""; paint();
+      if (pendingReceiptFile) {
+        const formData = new FormData();
+        formData.append("receipt", pendingReceiptFile);
+        await fetch(`/api/manager/cash-entries/${entry.id}/receipt`, { method: "POST", body: formData, credentials: "same-origin" });
+      }
+      amountInput.value = ""; noteInput.value = ""; onlineCheck.checked = false; pendingReceiptFile = null; receiptLabel.textContent = "No receipt attached";
       onSaved();
-    } finally { saveBtn.disabled = false; }
-  } });
-  return el("div", { class: "card" }, [
-    kindGrid,
-    el("div", { class: "field" }, [el("label", { text: "Amount" }), amountInput]),
-    categoryField,
-    el("div", { class: "field" }, [noteLabel, noteInput]),
-    receiptField,
-    errBox,
-    saveBtn,
+    }, text: "Save entry" }),
   ]);
 }
 
@@ -2129,33 +2142,20 @@ async function renderUnpaidArrived(content) {
 
 async function renderCashLog(content) {
   const listEl = el("div", { style: "margin-top:16px" });
-  const TYPE = { cashIn: ["Cash received", "var(--green)"], cashOut: ["Spent cash", "var(--red)"], cardExpense: ["Spent on card", "var(--red)"], bankDeposit: ["Bank deposit", "var(--cyan)"] };
-  async function addReceipt(e) {
-    const inp = el("input", { type: "file", accept: "image/*", capture: "environment" });
-    inp.onchange = async () => {
-      if (!inp.files[0]) return;
-      const fd = new FormData(); fd.append("receipt", inp.files[0]);
-      try { const r = await fetch(`/api/manager/cash-entries/${e.id}/receipt`, { method: "POST", body: fd, credentials: "same-origin" }); if (!r.ok) throw new Error(); loadMine(); } catch (x) { alert("That photo didn't upload. Try again."); }
-    };
-    inp.click();
-  }
+
   async function loadMine() {
     const mine = await api("/api/my/cash-entries");
     clearHeightLocked(listEl);
-    const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-    const dayOf = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-    const spentToday = mine.filter((e) => dayOf(e.timestamp) === today && (e.type === "cashOut" || e.type === "cardExpense")).reduce((t, e) => t + (Number(e.amount) || 0), 0);
-    const missing = mine.filter((e) => (e.type === "cashOut" || e.type === "cardExpense") && !e.receiptPhoto).length;
-    listEl.appendChild(el("div", { class: "row", style: "margin-bottom:8px" }, [el("div", { class: "muted", text: "YOUR RECENT ENTRIES" }), el("div", { class: "muted", style: "font-size:12.5px", text: `Spent today: ${money(spentToday)}` })]));
-    if (missing) listEl.appendChild(el("div", { style: "color:var(--amber);font-size:13px;margin-bottom:8px", text: `${missing} expense${missing === 1 ? " has" : "s have"} no receipt photo. Tap "Add receipt" on ${missing === 1 ? "it" : "them"}.` }));
+    listEl.appendChild(el("div", { class: "muted", style: "margin-bottom:8px", text: "YOUR RECENT ENTRIES" }));
     if (mine.length === 0) { listEl.appendChild(el("div", { class: "muted", text: "Nothing logged yet." })); return; }
     mine.forEach((e) => {
-      const [typeLabel, typeColor] = TYPE[e.type] || ["", ""], isExp = e.type === "cashOut" || e.type === "cardExpense";
+      const typeLabel = e.type === "cashIn" ? "Cash in" : e.type === "cashOut" ? "Cash out" : e.type === "bankDeposit" ? "Bank Deposit" : "Card expense";
+      const typeColor = e.type === "cashIn" ? "var(--green)" : "var(--red)";
       listEl.appendChild(el("div", { class: "card" }, [
         el("div", { class: "row" }, [
-          el("div", { style: "min-width:0" }, [
-            el("div", { style: "font-weight:500", text: e.category === "Customer Payment" || e.type === "bankDeposit" ? typeLabel : e.category }),
-            el("div", { class: "muted", style: "font-size:12.5px;overflow-wrap:anywhere", text: (e.note || "(no description)") + (e.autoFromJob ? " · from Job Status" : "") }),
+          el("div", {}, [
+            el("div", { style: "font-weight:500", text: `${e.category}${e.isOnline ? " · Online" : ""}` }),
+            el("div", { class: "muted", style: "font-size:12.5px", text: (e.note || "(no description)") + (e.autoFromJob ? " · from Job Status" : "") }),
             el("div", { class: "muted", style: "font-size:11px", text: formatDateTime(e.timestamp) }),
           ]),
           el("div", { style: "text-align:right" }, [
@@ -2163,15 +2163,14 @@ async function renderCashLog(content) {
             el("div", { class: "mono", style: "font-weight:600", text: money(e.amount) }),
           ]),
         ]),
-        el("div", { style: "display:flex;gap:8px;margin-top:6px;justify-content:flex-end;flex-wrap:wrap;align-items:center" }, [
-          e.receiptPhoto ? el("button", { class: "ghost", style: "font-size:11px;padding:4px 9px", onclick: () => showImageModal(`/api/photos/${e.receiptPhoto}`, "Receipt"), text: "View receipt" }) : null,
-          isExp && !e.receiptPhoto ? el("button", { class: "primary", style: "font-size:11px;padding:4px 9px", onclick: () => addReceipt(e), text: "Add receipt" }) : null,
-          el("button", { class: "icon-danger", style: "font-size:11px;padding:4px 9px", onclick: async () => { if (!confirm(`Delete this ${money(e.amount)} entry?`)) return; await api(`/api/manager/cash-entries/${e.id}`, { method: "DELETE" }); loadMine(); }, text: "Delete" }),
+        el("div", { style: "display:flex;gap:8px;margin-top:6px;justify-content:flex-end" }, [
+          e.receiptPhoto ? el("button", { class: "ghost", style: "font-size:10px;padding:3px 7px", onclick: () => showImageModal(`/api/photos/${e.receiptPhoto}`, "Receipt"), text: "View receipt" }) : null,
+          el("button", { class: "icon-danger", style: "font-size:10px;padding:3px 7px", onclick: async () => { await api(`/api/manager/cash-entries/${e.id}`, { method: "DELETE" }); loadMine(); }, text: "Delete" }),
         ]),
       ]));
     });
   }
-  content.appendChild(el("div", { class: "muted", style: "margin-bottom:10px", text: "Log every dollar that comes in or goes out of the shop: card and cash purchases, bank deposits, cash you took in." }));
+
   content.appendChild(renderCashEntryForm(loadMine));
   content.appendChild(listEl);
   await loadMine();
