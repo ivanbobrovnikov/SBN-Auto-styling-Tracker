@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-04-ghlvalue2";
+const BUILD = "2026-12-04-ghlvalue3";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5273,7 +5273,7 @@ app.get("/api/owner/ghl-value-log", requireOwner, (req, res) => {
   const db = loadDB(), mode = valueMode();
   const near = db.sales.filter((s) => { const t = Date.parse(s.date); return !s.isRedo && !redoFree(s) && s.status !== "cancelled" && s.status !== "no_show" && saleTotal(s) > 0 && !isNaN(t) && Math.abs(Date.now() - t) <= VALUE_DAYS * 86400000; });
   const noContact = near.filter((s) => !s.contactId);
-  res.json({ mode, connected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), counts: { priced: near.length, noContact: noContact.length, sample: noContact.slice(0, 3).map((s) => s.customerName || s.car || "") }, waiting: mode === "off" ? 0 : db.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db)).length, log: (db.ghlValueLog || []).slice(0, 100) });
+  res.json({ mode, connected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), jobs: near.slice(0, 6).map((s) => ({ name: s.customerName || "", car: s.car || "", total: saleTotal(s), contact: s.contactId ? String(s.contactId).slice(0, 12) + (String(s.contactId).length > 12 ? "..." : "") : "(none)", eligible: valueEligible(s), waiting: mode === "off" ? false : valueEligible(s) && valueNeeds(s, mode, db), logged: s.ghlValueLogged === undefined ? null : s.ghlValueLogged, sent: s.ghlValueSent === undefined ? null : s.ghlValueSent, skipKey: s.ghlValueSkipKey || null })), counts: { priced: near.length, noContact: noContact.length, sample: noContact.slice(0, 3).map((s) => s.customerName || s.car || "") }, waiting: mode === "off" ? 0 : db.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db)).length, log: (db.ghlValueLog || []).slice(0, 100) });
 });
 app.post("/api/owner/ghl-value-run", requireOwner, async (req, res) => {
   if (valueMode() === "off") return res.status(400).json({ error: "This is turned off. Set GHL_VALUE_SYNC to log or on first." });
