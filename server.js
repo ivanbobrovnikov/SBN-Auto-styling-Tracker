@@ -1821,13 +1821,18 @@ app.post("/api/manager/jobs/:id/invoice-send", requireManager, async (req, res) 
     customerName: sale.customerName || "", customerPhone: sale.customerPhone || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method };
   const url = `${process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, "") : (String(req.get("x-forwarded-proto") || req.protocol).split(",")[0] + "://" + req.get("host"))}/invoice/${inv.token}`;
   const first = String(sale.customerName || "").trim().split(/\s+/)[0], text = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling! Here is your invoice: ${url}`;
-  if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: now, status: "delivered", by: who }; t.push(m); sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url }); }
+  if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text: text + (buildInvoicePdf ? " [PDF attached]" : ""), at: now, status: "delivered", by: who }; t.push(m); inv.attached = !!buildInvoicePdf; sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url, attached: !!buildInvoicePdf }); }
   try {
-    const r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
+    // The text carries the link AND the PDF as an attachment. If GHL or the carrier won't take the attachment, the same text goes without it so the customer still gets the link.
+    const pdfUrl = buildInvoicePdf ? url.replace(/\/invoice\/[a-f0-9]+$/, `/invoice-file/${inv.token}.pdf`) : "";
+    let attached = false, r = pdfUrl ? await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text, attachments: [pdfUrl] }) : { ok: false, status: 0 };
+    if (r.ok) attached = true;
+    else if (r.status === 401 || r.status === 403) return res.status(502).json({ error: chatProblem(r) });
+    else r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
     if (!r.ok) return res.status(502).json({ error: chatProblem(r) });
     const d2 = loadDB(), s2 = d2.sales.find((x) => x.id === sale.id) || sale; if (!inv.no) inv.no = `${invoicePrefix()}-${d2.invoiceSeq = (d2.invoiceSeq || 1000) + 1}`;      // numbered only once the text really went out, and from the freshest data so two sends can never share a number
-    s2.invoice = inv; s2.receiptSentAt = now; s2.receiptSentBy = who; logAudit(d2, req, s2, "Invoice sent to customer", "", inv.no); saveDB(d2);
-    res.json({ ok: true, sentAt: now, link: url });
+    inv.attached = attached; s2.invoice = inv; s2.receiptSentAt = now; s2.receiptSentBy = who; logAudit(d2, req, s2, "Invoice sent to customer", "", inv.no + (attached ? " (PDF attached)" : " (link only)")); saveDB(d2);
+    res.json({ ok: true, sentAt: now, link: url, attached });
   } catch (e) { res.status(502).json({ error: "Couldn't reach GHL right now. The invoice was NOT sent." }); }
 });
 app.post("/api/manager/jobs/:id/messages", requireManager, async (req, res) => {
@@ -5255,6 +5260,7 @@ function invoiceDraftFor(sale) {
     upsells: (sale.upsells || []).map((u) => ({ name: String(u.name || "Add-on").slice(0, 60), price: parseFloat(u.price) || 0 })), total: saleTotal(sale), deposit: dep, paidToday: balanceDueOf(sale), method: how };
 }
 const escHtml = (t) => String(t == null ? "" : t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><polygon fill="#f5b301" stroke="#d99a00" stroke-width="0.6" stroke-linejoin="round" points="12,1.8 14.9,8.6 22.2,9.2 16.6,14 18.4,21.2 12,17.3 5.6,21.2 7.4,14 1.8,9.2 9.1,8.6"/></svg>';
 function renderInvoiceHtml(inv) {
   const row = (n, p) => `<tr><td>${escHtml(n)}</td><td>${invMoney(p)}</td></tr>`;
   const lines = row(inv.service, inv.base) + inv.upsells.map((u) => row(u.name, u.price)).join("");
@@ -5268,18 +5274,28 @@ function renderInvoiceHtml(inv) {
 table{width:100%;border-collapse:collapse;margin-top:6px;font-size:14px}th{text-align:left;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:#8a93a3;padding:8px 0;border-bottom:1px solid #dfe3ea}th:last-child,td:last-child{text-align:right}td{padding:11px 0;border-bottom:1px solid #eef0f4}
 .tot{margin-left:auto;width:290px;margin-top:14px;font-size:14px}.tot div{display:flex;justify-content:space-between;padding:5px 0;color:#3b4454}.tot .grand{font-weight:700;font-size:17px;color:#141a24;border-top:2px solid #141a24;margin-top:6px;padding-top:10px}
 .stamp{position:absolute;right:52px;top:150px;border:3px solid #16a34a;color:#16a34a;font-weight:800;letter-spacing:.14em;font-size:22px;padding:4px 14px;border-radius:6px;transform:rotate(-8deg);opacity:.85}
+.review{margin-top:22px;border:1px solid #dfe3ea;border-radius:14px;background:#f6f8fc;padding:20px 16px;text-align:center}.review svg{width:30px;height:30px;margin:0 2px}.review .rt{font-weight:700;margin-top:8px;font-size:15px;color:#141a24}.review .rs{font-size:13px;color:#5b6575;margin-top:2px}.review .btn{margin-top:14px}
 .foot{margin-top:30px;font-size:13px;color:#3b4454;line-height:1.55}.btn{display:inline-block;margin-top:12px;background:#1d4ed8;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}
-.bar{max-width:720px;margin:16px auto 0;display:flex;justify-content:flex-end;gap:8px;padding:0 4px}.bar button{background:#141a24;color:#fff;font-size:13px;padding:8px 14px;border-radius:8px;border:0;cursor:pointer}
+.bar{max-width:720px;margin:16px auto 0;display:flex;justify-content:flex-end;gap:8px;padding:0 4px}.bar a.dl{background:#1d4ed8;color:#fff;font-size:13px;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:600}.bar button{background:#141a24;color:#fff;font-size:13px;padding:8px 14px;border-radius:8px;border:0;cursor:pointer}
 @media(max-width:560px){.page{padding:26px 20px;margin:10px}.top{flex-direction:column}.inv{text-align:left}.meta{gap:16px}.stamp{top:178px;right:20px;font-size:18px}.tot{width:100%}}
 @media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none}.bar,.btn{display:none}}</style></head><body>
-<div class="bar"><button onclick="window.print()">Save as PDF / Print</button></div>
+<div class="bar"><a class="dl" href="/invoice-file/${escHtml(inv.token)}.pdf">Download PDF</a><button onclick="window.print()">Print</button></div>
 <div class="page"><div class="top"><div class="brand"><img src="/logo.png" alt=""><div><b>SBN Auto Styling</b><span>${escHtml(inv.shopLabel)}${inv.address ? "<br>" + escHtml(inv.address) : ""}${inv.phone ? "<br>" + escHtml(inv.phone) : ""}</span></div></div>
 <div class="inv"><h1>INVOICE</h1><div>No. ${escHtml(inv.no)}</div><div>${escHtml(day(inv.createdAt))}</div></div></div><div class="stamp">PAID</div><hr>
 <div class="meta"><div><small>Billed to</small>${escHtml(inv.customerName || "Customer")}${inv.customerPhone ? "<br>" + escHtml(inv.customerPhone) : ""}</div>${inv.vehicle ? `<div><small>Vehicle</small>${escHtml(inv.vehicle)}</div>` : ""}<div><small>Service date</small>${escHtml(day(inv.serviceDate))}</div>${inv.method ? `<div><small>Paid by</small>${escHtml(inv.method)}</div>` : ""}</div><hr>
 <table><tr><th>Description</th><th>Amount</th></tr>${lines}</table>
 <div class="tot">${inv.deposit > 0 ? `<div><span>Subtotal</span><span>${invMoney(inv.total)}</span></div><div><span>Deposit paid earlier</span><span>-${invMoney(inv.deposit)}</span></div>` : ""}<div class="grand"><span>${inv.deposit > 0 ? "Paid today" : "Total paid"}</span><span>${invMoney(inv.paidToday)}</span></div></div>
-<div class="foot">Thank you for choosing SBN Auto Styling! All care and warranty instructions are in the guide you were emailed.${inv.reviewLink ? ` If you have a minute, a review helps a lot:<br><a class="btn" href="${escHtml(inv.reviewLink)}">Leave a Google review</a>` : ""}</div></div></body></html>`;
+<div class="foot">Thank you for choosing SBN Auto Styling! All care and warranty instructions are in the guide you were emailed.</div>${inv.reviewLink ? `<div class="review"><div aria-label="5 stars">${STAR_SVG.repeat(5)}</div><div class="rt">How did we do?</div><div class="rs">A quick review helps a lot.</div><a class="btn" href="${escHtml(inv.reviewLink)}">Leave a Google review</a></div>` : ""}</div></body></html>`;
 }
+let buildInvoicePdf = null; try { buildInvoicePdf = require("./invoice-pdf").buildInvoicePdf; } catch (e) { console.error("Invoice PDF unavailable (the invoice page still works):", e.message); }
+const invoiceFor = (token) => { const t = String(token || ""); const sale = /^[a-f0-9]{24}$/.test(t) ? loadDB().sales.find((x) => x.invoice && x.invoice.token === t) : null; return sale ? { ...sale.invoice, shopLabel: SHOP_LOCATION_LABEL, address: shopAddress(), phone: shopPhone(), reviewLink: reviewLink() } : null; };
+// The invoice as a PDF file: the Download PDF button on the page, and what gets attached to the customer's text.
+app.get("/invoice-file/:token.pdf", (req, res) => {
+  res.set("Cache-Control", "no-store"); res.set("X-Robots-Tag", "noindex");
+  const inv = invoiceFor(req.params.token); if (!inv || !buildInvoicePdf) return res.status(404).type("text").send("Invoice not found.");
+  let pdf; try { pdf = buildInvoicePdf(inv); } catch (e) { console.error("Invoice PDF failed:", e.message); return res.status(500).type("text").send("Couldn't make the PDF."); }
+  res.set("Content-Type", "application/pdf"); res.set("Content-Disposition", `${req.query.view ? "inline" : "attachment"}; filename="SBN-Invoice-${String(inv.no).replace(/[^A-Za-z0-9-]/g, "")}.pdf"`); res.send(pdf);
+});
 app.get("/invoice/:token", (req, res) => {
   const t = String(req.params.token || ""); const sale = /^[a-f0-9]{24}$/.test(t) ? loadDB().sales.find((x) => x.invoice && x.invoice.token === t) : null;
   res.set("Cache-Control", "no-store"); res.set("X-Robots-Tag", "noindex");
