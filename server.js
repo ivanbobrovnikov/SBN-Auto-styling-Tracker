@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-04-ghlvalue4";
+const BUILD = "2026-12-04-valuefrom";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5253,17 +5253,20 @@ function repairTzCloses() {
 const valueMode = () => { const v = String(process.env.GHL_VALUE_SYNC || "off").toLowerCase(); return v === "on" || v === "log" ? v : "off"; };
 let valueBusy = false, valueBackoffUntil = 0;
 const VALUE_DAYS = 60, VALUE_PER_RUN = 15, VALUE_RETRY_MS = 6 * 3600000;
-function valueEligible(s) {
+// GHL_VALUE_FROM=2026-12-05 (optional): jobs whose appointment is before this day (Eastern) are never touched. Left empty, it looks 60 days back.
+const valueFromMs = () => { const v = String(process.env.GHL_VALUE_FROM || "").trim(); return /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(startOfDayEastern(v)) : 0; };
+function valueEligible(s, mateOk) {
   if (s.isRedo || redoFree(s) || s.status === "cancelled" || s.status === "no_show" || !s.contactId || String(s.contactId).startsWith("test-")) return false;
   const total = Math.round(saleTotal(s) * 100) / 100; if (!(total > 0)) return false;
-  const t = Date.parse(s.date); if (isNaN(t) || Math.abs(Date.now() - t) > VALUE_DAYS * 86400000) return false;      // booked up to 60 days ahead, or done in the last 60 days
+  const t = Date.parse(s.date); if (isNaN(t) || Math.abs(Date.now() - t) > VALUE_DAYS * 86400000) return false;
+  if (!mateOk && t < valueFromMs()) return false;      // a car before the start day is not changed itself, but still counts toward its customer's total when a newer car is booked with it      // booked up to 60 days ahead, or done in the last 60 days
   return true;
 }
 // One customer bringing in several cars at once is ONE amount in GHL: the same contact's jobs whose appointments are within 7 days of each other are added together
 // (each car stays its own job in the tracker). A repeat visit months later is a separate amount, never lumped in.
 const VALUE_CLUSTER_MS = 7 * 86400000;
 function valueCluster(db, s) {
-  const mates = db.sales.filter((x) => x.contactId === s.contactId && valueEligible(x)).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const mates = db.sales.filter((x) => x.contactId === s.contactId && valueEligible(x, true)).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
   let group = [s], grew = true;
   while (grew) { grew = false; mates.forEach((x) => { if (!group.includes(x) && group.some((g) => Math.abs(Date.parse(x.date) - Date.parse(g.date)) <= VALUE_CLUSTER_MS)) { group.push(x); grew = true; } }); }
   return group;
@@ -5301,7 +5304,7 @@ async function runValueSync(force) {
           if (!opp && list.length === 1) {
             // the customer's only opportunity: it belongs to their NEWEST visit, so an older visit never writes over it
             const latest = Math.max(...group.map((x) => Date.parse(x.date)));
-            if (db1.sales.some((x) => x.contactId === s0.contactId && !memberIds.includes(x.id) && valueEligible(x) && Date.parse(x.date) > latest)) why = "This customer's only opportunity belongs to a newer visit, so this older one was left alone.";
+            if (db1.sales.some((x) => x.contactId === s0.contactId && !memberIds.includes(x.id) && valueEligible(x, true) && Date.parse(x.date) > latest)) why = "This customer's only opportunity belongs to a newer visit, so this older one was left alone.";
             else opp = list[0];
           }
           if (!opp && !why) why = list.length ? `This customer has ${list.length} opportunities and none is clearly this job's, so nothing was touched.` : "GHL has no opportunity for this customer.";
@@ -5329,7 +5332,7 @@ app.get("/api/owner/ghl-value-log", requireOwner, (req, res) => {
   const db = loadDB(), mode = valueMode();
   const near = db.sales.filter((s) => { const t = Date.parse(s.date); return !s.isRedo && !redoFree(s) && s.status !== "cancelled" && s.status !== "no_show" && saleTotal(s) > 0 && !isNaN(t) && Math.abs(Date.now() - t) <= VALUE_DAYS * 86400000; });
   const noContact = near.filter((s) => !s.contactId);
-  res.json({ mode, connected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), jobs: near.slice(0, 6).map((s) => ({ name: s.customerName || "", car: s.car || "", total: saleTotal(s), contact: s.contactId ? String(s.contactId).slice(0, 12) + (String(s.contactId).length > 12 ? "..." : "") : "(none)", eligible: valueEligible(s), waiting: mode === "off" ? false : valueEligible(s) && valueNeeds(s, mode, db), logged: s.ghlValueLogged === undefined ? null : s.ghlValueLogged, sent: s.ghlValueSent === undefined ? null : s.ghlValueSent, skipKey: s.ghlValueSkipKey || null })), counts: { priced: near.length, noContact: noContact.length, sample: noContact.slice(0, 3).map((s) => s.customerName || s.car || "") }, waiting: mode === "off" ? 0 : db.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db)).length, log: (db.ghlValueLog || []).slice(0, 100) });
+  res.json({ mode, from: String(process.env.GHL_VALUE_FROM || "").trim() || null, connected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), jobs: near.slice(0, 6).map((s) => ({ name: s.customerName || "", car: s.car || "", total: saleTotal(s), contact: s.contactId ? String(s.contactId).slice(0, 12) + (String(s.contactId).length > 12 ? "..." : "") : "(none)", eligible: valueEligible(s), waiting: mode === "off" ? false : valueEligible(s) && valueNeeds(s, mode, db), logged: s.ghlValueLogged === undefined ? null : s.ghlValueLogged, sent: s.ghlValueSent === undefined ? null : s.ghlValueSent, skipKey: s.ghlValueSkipKey || null })), counts: { priced: near.length, noContact: noContact.length, sample: noContact.slice(0, 3).map((s) => s.customerName || s.car || "") }, waiting: mode === "off" ? 0 : db.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db)).length, log: (db.ghlValueLog || []).slice(0, 100) });
 });
 app.post("/api/owner/ghl-value-run", requireOwner, async (req, res) => {
   if (valueMode() === "off") return res.status(400).json({ error: "This is turned off. Set GHL_VALUE_SYNC to log or on first." });
