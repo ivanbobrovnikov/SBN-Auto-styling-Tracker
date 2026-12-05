@@ -1804,16 +1804,22 @@ app.get("/api/manager/jobs/:id/messages", requireManager, async (req, res) => {
     res.json({ ok: true, phone: sale.customerPhone || "", messages: out });
   } catch (e) { res.json({ ok: false, note: "Couldn't reach GHL right now." }); }
 });
+app.get("/api/manager/jobs/:id/receipt", requireManager, (req, res) => {
+  const sale = loadDB().sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
+  if (!sale.paid) return res.status(400).json({ error: "Mark the job Paid first, then send the receipt." });
+  res.json({ text: receiptTextFor(sale), sentAt: sale.receiptSentAt || null, sentBy: sale.receiptSentBy || "" });
+});
 app.post("/api/manager/jobs/:id/messages", requireManager, async (req, res) => {
   const db = loadDB(), sale = db.sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
   const text = String((req.body || {}).text || "").trim(); if (!text) return res.status(400).json({ error: "Type a message first." }); if (text.length > 1000) return res.status(400).json({ error: "That message is too long for a text." });
   const who = req.auth.role === "owner" ? "Owner" : ((db.managers.find((m) => m.id === req.auth.id) || {}).name || "Manager");
-  if (STAGING) { const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "delivered", by: who }; t.push(m); saveDB(db); return res.json({ ok: true, message: m }); }
+  const isReceipt = (req.body || {}).receipt === true && !!sale.paid;
+  if (STAGING) { const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "delivered", by: who }; t.push(m); if (isReceipt) { sale.receiptSentAt = m.at; sale.receiptSentBy = who; } saveDB(db); return res.json({ ok: true, message: m, receiptSentAt: isReceipt ? m.at : undefined }); }
   if (!GHL_API_TOKEN || !sale.contactId) return res.status(400).json({ error: "Texting isn't available for this job." });
   try {
     const r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
     if (!r.ok) return res.status(502).json({ error: chatProblem(r) });
-    const d2 = loadDB(); logAudit(d2, req, d2.sales.find((x) => x.id === sale.id) || sale, "Text sent to customer", "", text.slice(0, 120)); saveDB(d2);
+    const d2 = loadDB(); const s2 = d2.sales.find((x) => x.id === sale.id) || sale; logAudit(d2, req, s2, isReceipt ? "Receipt sent to customer" : "Text sent to customer", "", text.slice(0, 120)); if (isReceipt) { s2.receiptSentAt = new Date().toISOString(); s2.receiptSentBy = who; } saveDB(d2);
     res.json({ ok: true, message: { id: (r.data && (r.data.messageId || r.data.id)) || "m" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "sent", by: who } });
   } catch (e) { res.status(502).json({ error: "Couldn't reach GHL right now. The text was NOT sent." }); }
 });
@@ -3514,7 +3520,7 @@ app.get("/api/manager/jobs", requireManager, (req, res) => {
   const cashBySale = {};
   db.cashEntries.forEach((e) => { if (e.autoFromJob && e.saleId) cashBySale[e.saleId] = (cashBySale[e.saleId] || 0) + e.amount; });
   res.json(jobs.map((s) => ({
-    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), reviewLink: REVIEW_LINK, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
+    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), reviewLink: REVIEW_LINK, paid: !!s.paid, receiptSentAt: s.receiptSentAt || null, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
     cashPaidAmount: cashBySale[s.id] || 0, isReschedule: !!s.isReschedule, sameDayOut: sameDayOut(s), closedAtCheck: !!s.closedAtCheck,
     employeeIds: saleEmployeeIds(s), employeeNames: s.employeeNames || "Unassigned", baseService: s.baseService,
     managerHelperIds: s.managerHelperIds || [], managerHelperNames: s.managerHelperNames || "",
@@ -5194,6 +5200,18 @@ const GHL_API_TOKEN = process.env.GHL_API_TOKEN || "";
 const GHL_LOCATION_ID = process.env.GHL_LOCATION_ID || "";
 // This shop's Google review link (REVIEW_LINK, like https://g.page/r/xxxx/review). Empty = the review quick reply is hidden. The test site shows a clearly fake sample.
 const REVIEW_LINK = (process.env.REVIEW_LINK || (STAGING ? "https://g.page/r/SAMPLE-ONLY/review" : "")).trim();
+// Shop details printed on a receipt text. SHOP_ADDRESS and SHOP_PHONE are set per shop in Railway; the test site shows clearly fake samples.
+const SHOP_ADDRESS = (process.env.SHOP_ADDRESS || (STAGING ? "123 Sample St, Sampletown" : "")).trim(), SHOP_PHONE = (process.env.SHOP_PHONE || (STAGING ? "(555) 000-0000" : "")).trim();
+function receiptTextFor(sale) {
+  const m = (n) => "$" + (Math.round(n * 100) / 100).toFixed(2), first = String(sale.customerName || "").trim().split(/\s+/)[0];
+  const lines = [`SBN Auto Styling - ${SHOP_LOCATION_LABEL}`]; const contact = [SHOP_ADDRESS, SHOP_PHONE].filter(Boolean).join(" | "); if (contact) lines.push(contact);
+  lines.push("", `Receipt${first ? " for " + first : ""}`, `${String(sale.baseService || "").trim() || "Service"}: ${m(parseFloat(sale.basePrice) || 0)}`);
+  (sale.upsells || []).forEach((u) => lines.push(`${String(u.name || "Add-on").slice(0, 40)}: ${m(parseFloat(u.price) || 0)}`));
+  const dep = depositOf(sale), how = sale.paymentMethod === "both" ? "cash and card" : sale.paymentMethod || "";
+  lines.push(`Total: ${m(saleTotal(sale))}`); if (dep > 0) lines.push(`Paid earlier (deposit): ${m(dep)}`); lines.push(`Paid today${how ? " (" + how + ")" : ""}: ${m(balanceDueOf(sale))}`);
+  lines.push("", REVIEW_LINK ? `Thank you for choosing us! If you have a minute, a review really helps: ${REVIEW_LINK}` : "Thank you for choosing us!");
+  return lines.join("\n");
+}
 const GHL_API_BASE = process.env.GHL_API_BASE || "https://services.leadconnectorhq.com";
 
 // A customer can have SEVERAL appointments (several cars), so "the customer's appointment" is ambiguous. This picks the

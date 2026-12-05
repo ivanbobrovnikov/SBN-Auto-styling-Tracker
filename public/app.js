@@ -4390,12 +4390,15 @@ function contactRow(job, phoneDigits) {
     el("button", { class: "jc-big text", "data-act": "job-text", text: "Text", onclick: () => openChat(job, phoneDigits) }),
     el("button", { class: "jc-big", "data-act": "job-call", text: "Call", onclick: () => calls.classList.toggle("open") }),
   ]);
-  return el("div", {}, [row, calls]);
+  // A paid job gets a Send receipt button: it opens the chat with the receipt already typed, so the manager reads it and taps Send. Amber until it has been sent.
+  const rcptLabel = (j) => j.receiptSentAt ? `Receipt sent ${new Date(j.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} \u00B7 send again` : "Send receipt";
+  const rcpt = job.paid ? el("button", { class: "jc-big", "data-act": "job-receipt", style: `width:100%;margin-top:8px;${job.receiptSentAt ? "" : "border-color:var(--warn);color:var(--warn)"}`, text: rcptLabel(job), onclick: () => openChat(job, phoneDigits, { receipt: true }) }) : null;
+  return el("div", {}, [row, ...(rcpt ? [rcpt] : []), calls]);
 }
 let chatTimer = null;
 function closeChat() { clearInterval(chatTimer); chatTimer = null; document.querySelectorAll(".jc-chat").forEach((n) => n.remove()); }
-function openChat(job, phoneDigits) {
-  closeChat();
+function openChat(job, phoneDigits, opts) {
+  closeChat(); let receiptDraft = false;
   const box = el("div", { class: "jc-chat", "data-part": "chat" }), thread = el("div", { class: "jc-thread", "data-part": "chat-thread" });
   const status = el("div", { style: "font-size:12px;color:var(--sub);min-height:15px" });
   const ta = el("textarea", { "aria-label": "Message", placeholder: `Text ${(job.customerName || "customer").split(" ")[0]}...`, rows: "2", style: "flex:1;min-height:48px;border-radius:12px;resize:none;font-size:15px;padding:10px;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--border);font-family:inherit" });
@@ -4409,7 +4412,8 @@ function openChat(job, phoneDigits) {
     job.ghlContactUrl ? el("a", { href: job.ghlContactUrl, target: "_blank", rel: "noopener", text: "Call in GHL" }) : el("span", { class: "muted", style: "font-size:12.5px", text: "No GHL link" }),
   ]);
   box.appendChild(calls); box.appendChild(thread);
-  box.appendChild(el("div", { class: "jc-quick" }, quickRepliesFor(job).map((t) => el("button", { text: t, onclick: () => { ta.value = t; ta.focus(); } }))));
+  const fillReceipt = async () => { try { const r = await api(`/api/manager/jobs/${job.id}/receipt`); ta.value = r.text; receiptDraft = true; ta.rows = 8; ta.focus(); status.style.color = "var(--sub)"; status.textContent = r.sentAt ? "A receipt was already sent for this job. Sending again will send a second one." : ""; } catch (e) { status.style.color = "var(--red)"; status.textContent = e.message; } };
+  box.appendChild(el("div", { class: "jc-quick" }, [...(job.paid ? [el("button", { "data-act": "chat-receipt", style: "border-color:var(--acc);color:var(--acc)", text: "Receipt (itemized)", onclick: fillReceipt })] : []), ...quickRepliesFor(job).map((t) => el("button", { text: t, onclick: () => { ta.value = t; receiptDraft = false; ta.rows = 2; ta.focus(); } }))]));
   box.appendChild(el("div", { style: "display:flex;gap:8px;align-items:flex-end" }, [ta, send]));
   box.appendChild(status);
   box.appendChild(el("div", { class: "muted", style: "font-size:11.5px", text: "Sends from the shop's GHL number and shows in GHL too. Replies appear here. Tap a quick reply to fill the box, then edit or send." }));
@@ -4435,11 +4439,12 @@ function openChat(job, phoneDigits) {
   };
   send.onclick = async () => {
     const text = ta.value.trim(); if (!text || disabled) return; send.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Sending...";
-    try { await api(`/api/manager/jobs/${job.id}/messages`, { method: "POST", body: JSON.stringify({ text }) }); ta.value = ""; status.textContent = ""; last = ""; await load(); thread.scrollTop = thread.scrollHeight; }
+    try { const sent = await api(`/api/manager/jobs/${job.id}/messages`, { method: "POST", body: JSON.stringify({ text, receipt: receiptDraft }) }); if (receiptDraft) { job.receiptSentAt = sent.receiptSentAt || new Date().toISOString(); document.querySelectorAll("[data-act=job-receipt]").forEach((b) => { b.textContent = `Receipt sent ${new Date(job.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} \u00B7 send again`; b.style.borderColor = ""; b.style.color = ""; }); } receiptDraft = false; ta.rows = 2; ta.value = ""; status.textContent = ""; last = ""; await load(); thread.scrollTop = thread.scrollHeight; }
     catch (e) { status.style.color = "var(--red)"; status.textContent = e.message || "Couldn't send. Nothing was sent."; }
     send.disabled = false;
   };
   load(); chatTimer = setInterval(load, 15000);
+  if (opts && opts.receipt) fillReceipt();
 }
 
 async function renderManagerJobs(content) {
