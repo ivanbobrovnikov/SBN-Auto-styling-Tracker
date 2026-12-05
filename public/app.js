@@ -4381,6 +4381,43 @@ function isoToEasternLocal(iso) {
 const QUICK_REPLIES = ["Hey, this is SBN Auto Styling. Your vehicle is complete and ready for you to pick up.", "Hey, this is SBN Auto Styling. We are running a little behind schedule with your vehicle.", "Hey, we are ready for you. Let us know when you are on your way."];
 // The review message only appears when this shop has its Google review link set (REVIEW_LINK), so a customer never gets a message with no link in it.
 const quickRepliesFor = (job) => job.reviewLink ? [...QUICK_REPLIES, `Thank you for choosing us! If you have a minute, we would really appreciate a review: ${job.reviewLink}`] : QUICK_REPLIES;
+// The invoice sheet: opens when a job is marked Paid (or from the Send invoice button). The manager checks the vehicle and service wording, then sends the customer a link to their invoice page.
+async function showInvoicePopup(job, quiet) {
+  document.querySelectorAll(".inv-sheet").forEach((n) => n.remove());
+  const overlay = el("div", { class: "inv-sheet", "data-part": "invoice-sheet", style: "position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:9999;display:flex;align-items:flex-end;justify-content:center;padding:0", onclick: (e) => { if (e.target === overlay) overlay.remove(); } });
+  const box = el("div", { class: "card", style: "width:100%;max-width:520px;margin:0;border-radius:18px 18px 0 0;max-height:92vh;overflow-y:auto;padding:18px" }); overlay.appendChild(box); document.body.appendChild(overlay);
+  const body = el("div", {}, [el("div", { class: "muted", text: "Loading..." })]); box.appendChild(body);
+  let d; try { d = await api(`/api/manager/jobs/${job.id}/invoice-draft`); } catch (e) { if (quiet) { overlay.remove(); return; } body.innerHTML = ""; body.appendChild(el("div", { style: "color:var(--red);margin-bottom:12px", text: e.message })); body.appendChild(el("button", { class: "jc-big", text: "Close", onclick: () => overlay.remove() })); return; }
+  const first = (d.customerName || "the customer").split(" ")[0];
+  const inp = (val, ph) => el("input", { type: "text", value: val || "", placeholder: ph, style: "width:100%;box-sizing:border-box;min-height:44px;font-size:16px;padding:8px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);margin:4px 0 10px" });
+  const veh = inp(d.vehicle, "2016 BMW M3"), svc = inp(d.service, "10-year ceramic coating"), status = el("div", { style: "font-size:13px;min-height:18px;margin-top:8px" });
+  const send = el("button", { class: "jc-big pri", "data-act": "invoice-send", style: "width:100%", text: d.sentAt ? "Send again" : `Send invoice to ${first}` });
+  body.innerHTML = "";
+  body.appendChild(el("div", { style: "font-size:19px;font-weight:700;margin-bottom:2px", text: d.sentAt ? "Invoice already sent" : "Send the invoice?" }));
+  body.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px", text: d.sentAt ? `${d.customerName} already got one${d.no ? " (" + d.no + ")" : ""}. Sending again texts the same link with the wording below.` : `${d.customerName || "The customer"} gets a text with a link to a paid invoice they can save as a PDF.` }));
+  body.appendChild(el("label", { class: "muted", style: "font-size:12px", text: "Vehicle" })); body.appendChild(veh);
+  body.appendChild(el("label", { class: "muted", style: "font-size:12px", text: "Service (first line of the invoice)" })); body.appendChild(svc);
+  const m = (n) => "$" + Number(n).toFixed(2), lines = [[d.service, d.base], ...d.upsells.map((u) => [u.name, u.price])];
+  body.appendChild(el("div", { style: "font-size:13.5px;border-top:1px solid var(--border);padding-top:8px" }, [
+    ...lines.map(([n, p], i) => el("div", { style: "display:flex;justify-content:space-between;gap:10px;padding:3px 0" }, [el("span", { "data-part": i ? "" : "inv-service-line", text: i ? n : "Service" }), el("span", { text: m(p) })])),
+    el("div", { style: "display:flex;justify-content:space-between;padding:6px 0 0;font-weight:700", "data-part": "inv-total" }, [el("span", { text: d.deposit > 0 ? `Paid today (after ${m(d.deposit)} deposit)` : "Total paid" }), el("span", { text: m(d.paidToday) })]),
+  ]));
+  if (!d.canText) status.textContent = "Texting isn't available for this job, so the invoice can't be sent.";
+  if (!d.canText) { status.style.color = "var(--red)"; send.disabled = true; }
+  body.appendChild(status);
+  body.appendChild(el("div", { style: "display:flex;gap:10px;margin-top:12px" }, [el("button", { class: "jc-big", "data-act": "invoice-skip", style: "flex:0 0 38%", text: "Not now", onclick: () => overlay.remove() }), send]));
+  send.onclick = async () => {
+    send.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Sending...";
+    try {
+      const r = await api(`/api/manager/jobs/${job.id}/invoice-send`, { method: "POST", body: JSON.stringify({ vehicle: veh.value, service: svc.value }) });
+      job.receiptSentAt = r.sentAt || new Date().toISOString();
+      document.querySelectorAll("[data-act=job-receipt]").forEach((b) => { b.textContent = `Invoice sent ${new Date(job.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} · send again`; b.style.borderColor = ""; b.style.color = ""; });
+      status.style.color = "var(--green)"; status.textContent = "Sent."; setTimeout(() => overlay.remove(), 700);
+    } catch (e) { status.style.color = "var(--red)"; status.textContent = e.message || "Couldn't send. Nothing was sent."; send.disabled = false; }
+  };
+}
+// Right after a job is marked Paid, offer the invoice (unless one already went out).
+async function offerInvoice(job) { if (!job.receiptSentAt) showInvoicePopup(job, true); }
 function contactRow(job, phoneDigits) {
   const calls = el("div", { class: "jc-calls" }, [
     phoneDigits ? el("a", { href: `tel:${phoneDigits}`, "data-act": "call-phone", text: "Call from phone" }) : el("span", { class: "muted", style: "font-size:12.5px;align-self:center", text: "No phone number on file" }),
@@ -4390,15 +4427,15 @@ function contactRow(job, phoneDigits) {
     el("button", { class: "jc-big text", "data-act": "job-text", text: "Text", onclick: () => openChat(job, phoneDigits) }),
     el("button", { class: "jc-big", "data-act": "job-call", text: "Call", onclick: () => calls.classList.toggle("open") }),
   ]);
-  // A paid job gets a Send receipt button: it opens the chat with the receipt already typed, so the manager reads it and taps Send. Amber until it has been sent.
-  const rcptLabel = (j) => j.receiptSentAt ? `Receipt sent ${new Date(j.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} \u00B7 send again` : "Send receipt";
-  const rcpt = job.paid ? el("button", { class: "jc-big", "data-act": "job-receipt", style: `width:100%;margin-top:8px;${job.receiptSentAt ? "" : "border-color:var(--warn);color:var(--warn)"}`, text: rcptLabel(job), onclick: () => openChat(job, phoneDigits, { receipt: true }) }) : null;
+  // A paid job gets a Send invoice button (amber until sent): it opens a small sheet to check the vehicle and service, then texts the customer a link to their invoice.
+  const rcptLabel = (j) => j.receiptSentAt ? `Invoice sent ${new Date(j.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} \u00B7 send again` : "Send invoice";
+  const rcpt = job.paid ? el("button", { class: "jc-big", "data-act": "job-receipt", style: `width:100%;margin-top:8px;${job.receiptSentAt ? "" : "border-color:var(--warn);color:var(--warn)"}`, text: rcptLabel(job), onclick: () => showInvoicePopup(job) }) : null;
   return el("div", {}, [row, ...(rcpt ? [rcpt] : []), calls]);
 }
 let chatTimer = null;
 function closeChat() { clearInterval(chatTimer); chatTimer = null; document.querySelectorAll(".jc-chat").forEach((n) => n.remove()); }
-function openChat(job, phoneDigits, opts) {
-  closeChat(); let receiptDraft = false;
+function openChat(job, phoneDigits) {
+  closeChat();
   const box = el("div", { class: "jc-chat", "data-part": "chat" }), thread = el("div", { class: "jc-thread", "data-part": "chat-thread" });
   const status = el("div", { style: "font-size:12px;color:var(--sub);min-height:15px" });
   const ta = el("textarea", { "aria-label": "Message", placeholder: `Text ${(job.customerName || "customer").split(" ")[0]}...`, rows: "2", style: "flex:1;min-height:48px;border-radius:12px;resize:none;font-size:15px;padding:10px;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--border);font-family:inherit" });
@@ -4412,8 +4449,7 @@ function openChat(job, phoneDigits, opts) {
     job.ghlContactUrl ? el("a", { href: job.ghlContactUrl, target: "_blank", rel: "noopener", text: "Call in GHL" }) : el("span", { class: "muted", style: "font-size:12.5px", text: "No GHL link" }),
   ]);
   box.appendChild(calls); box.appendChild(thread);
-  const fillReceipt = async () => { try { const r = await api(`/api/manager/jobs/${job.id}/receipt`); ta.value = r.text; receiptDraft = true; ta.rows = 8; ta.focus(); status.style.color = "var(--sub)"; status.textContent = r.sentAt ? "A receipt was already sent for this job. Sending again will send a second one." : ""; } catch (e) { status.style.color = "var(--red)"; status.textContent = e.message; } };
-  box.appendChild(el("div", { class: "jc-quick" }, [...(job.paid ? [el("button", { "data-act": "chat-receipt", style: "border-color:var(--acc);color:var(--acc)", text: "Receipt (itemized)", onclick: fillReceipt })] : []), ...quickRepliesFor(job).map((t) => el("button", { text: t, onclick: () => { ta.value = t; receiptDraft = false; ta.rows = 2; ta.focus(); } }))]));
+  box.appendChild(el("div", { class: "jc-quick" }, quickRepliesFor(job).map((t) => el("button", { text: t, onclick: () => { ta.value = t; ta.focus(); } }))));
   box.appendChild(el("div", { style: "display:flex;gap:8px;align-items:flex-end" }, [ta, send]));
   box.appendChild(status);
   box.appendChild(el("div", { class: "muted", style: "font-size:11.5px", text: "Sends from the shop's GHL number and shows in GHL too. Replies appear here. Tap a quick reply to fill the box, then edit or send." }));
@@ -4439,12 +4475,11 @@ function openChat(job, phoneDigits, opts) {
   };
   send.onclick = async () => {
     const text = ta.value.trim(); if (!text || disabled) return; send.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Sending...";
-    try { const sent = await api(`/api/manager/jobs/${job.id}/messages`, { method: "POST", body: JSON.stringify({ text, receipt: receiptDraft }) }); if (receiptDraft) { job.receiptSentAt = sent.receiptSentAt || new Date().toISOString(); document.querySelectorAll("[data-act=job-receipt]").forEach((b) => { b.textContent = `Receipt sent ${new Date(job.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} \u00B7 send again`; b.style.borderColor = ""; b.style.color = ""; }); } receiptDraft = false; ta.rows = 2; ta.value = ""; status.textContent = ""; last = ""; await load(); thread.scrollTop = thread.scrollHeight; }
+    try { await api(`/api/manager/jobs/${job.id}/messages`, { method: "POST", body: JSON.stringify({ text }) }); ta.value = ""; status.textContent = ""; last = ""; await load(); thread.scrollTop = thread.scrollHeight; }
     catch (e) { status.style.color = "var(--red)"; status.textContent = e.message || "Couldn't send. Nothing was sent."; }
     send.disabled = false;
   };
   load(); chatTimer = setInterval(load, 15000);
-  if (opts && opts.receipt) fillReceipt();
 }
 
 async function renderManagerJobs(content) {
@@ -4842,7 +4877,7 @@ async function renderManagerJobs(content) {
         if ((job.total || 0) > 0 && amount > job.total + 0.005 && !confirm(`That's more than this job's total (${money(job.total || 0)}). Log ${money(amount)} in cash anyway?`)) return;
         try {
           await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ paidCash: true, cashPaidAmount: amount }) });
-          load();
+          load(); offerInvoice(job);
         } catch (err) { cashNotice.textContent = err.message || "Something went wrong."; cashNotice.style.color = "var(--red)"; }
       };
       // A customer who put a deposit down already paid that part (online), so only the BALANCE is handed over at pickup.
@@ -4908,7 +4943,7 @@ async function renderManagerJobs(content) {
               if (job.cashPaidAmount > 0 && !confirm(`Remove the ${money(job.cashPaidAmount)} cash payment from this job and from Cash & Expenses?`)) return;
             }
             await api(`/api/manager/jobs/${job.id}`, { method: "PATCH", body: JSON.stringify({ [field]: !active }) });
-            load();
+            load(); if (!active) offerInvoice(job);
           },
           text: (active ? "✓ " : "") + label,
         });

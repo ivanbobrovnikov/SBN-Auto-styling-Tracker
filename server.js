@@ -1804,22 +1804,42 @@ app.get("/api/manager/jobs/:id/messages", requireManager, async (req, res) => {
     res.json({ ok: true, phone: sale.customerPhone || "", messages: out });
   } catch (e) { res.json({ ok: false, note: "Couldn't reach GHL right now." }); }
 });
-app.get("/api/manager/jobs/:id/receipt", requireManager, (req, res) => {
+app.get("/api/manager/jobs/:id/invoice-draft", requireManager, (req, res) => {
   const sale = loadDB().sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
-  if (!sale.paid) return res.status(400).json({ error: "Mark the job Paid first, then send the receipt." });
-  res.json({ text: receiptTextFor(sale), sentAt: sale.receiptSentAt || null, sentBy: sale.receiptSentBy || "" });
+  if (!sale.paid) return res.status(400).json({ error: "Mark the job Paid first, then send the invoice." });
+  res.json({ ...invoiceDraftFor(sale), canText: !!(STAGING || (GHL_API_TOKEN && sale.contactId)), customerName: sale.customerName || "", sentAt: sale.receiptSentAt || null, no: sale.invoice ? sale.invoice.no : null });
+});
+app.post("/api/manager/jobs/:id/invoice-send", requireManager, async (req, res) => {
+  const db = loadDB(), sale = db.sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
+  if (!sale.paid) return res.status(400).json({ error: "Mark the job Paid first, then send the invoice." });
+  if (!STAGING && (!GHL_API_TOKEN || !sale.contactId)) return res.status(400).json({ error: "Texting isn't available for this job." });
+  const b = req.body || {}, vehicle = String(b.vehicle || "").trim().slice(0, 80), service = String(b.service || "").trim().slice(0, 80);
+  if (!service) return res.status(400).json({ error: "Give the service a name." });
+  const who = req.auth.role === "owner" ? "Owner" : ((db.managers.find((m) => m.id === req.auth.id) || {}).name || "Manager"), d = invoiceDraftFor(sale), now = new Date().toISOString();
+  const prior = sale.invoice;
+  const inv = { token: prior ? prior.token : crypto.randomBytes(12).toString("hex"), no: prior ? prior.no : null, createdAt: prior ? prior.createdAt : now,
+    customerName: sale.customerName || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method };
+  const url = `${process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, "") : (String(req.get("x-forwarded-proto") || req.protocol).split(",")[0] + "://" + req.get("host"))}/invoice/${inv.token}`;
+  const first = String(sale.customerName || "").trim().split(/\s+/)[0], text = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling! Here is your invoice: ${url}`;
+  if (STAGING) { if (!inv.no) inv.no = `${INVOICE_PREFIX}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: now, status: "delivered", by: who }; t.push(m); sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url }); }
+  try {
+    const r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
+    if (!r.ok) return res.status(502).json({ error: chatProblem(r) });
+    const d2 = loadDB(), s2 = d2.sales.find((x) => x.id === sale.id) || sale; if (!inv.no) inv.no = `${INVOICE_PREFIX}-${d2.invoiceSeq = (d2.invoiceSeq || 1000) + 1}`;      // numbered only once the text really went out, and from the freshest data so two sends can never share a number
+    s2.invoice = inv; s2.receiptSentAt = now; s2.receiptSentBy = who; logAudit(d2, req, s2, "Invoice sent to customer", "", inv.no); saveDB(d2);
+    res.json({ ok: true, sentAt: now, link: url });
+  } catch (e) { res.status(502).json({ error: "Couldn't reach GHL right now. The invoice was NOT sent." }); }
 });
 app.post("/api/manager/jobs/:id/messages", requireManager, async (req, res) => {
   const db = loadDB(), sale = db.sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
   const text = String((req.body || {}).text || "").trim(); if (!text) return res.status(400).json({ error: "Type a message first." }); if (text.length > 1000) return res.status(400).json({ error: "That message is too long for a text." });
   const who = req.auth.role === "owner" ? "Owner" : ((db.managers.find((m) => m.id === req.auth.id) || {}).name || "Manager");
-  const isReceipt = (req.body || {}).receipt === true && !!sale.paid;
-  if (STAGING) { const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "delivered", by: who }; t.push(m); if (isReceipt) { sale.receiptSentAt = m.at; sale.receiptSentBy = who; } saveDB(db); return res.json({ ok: true, message: m, receiptSentAt: isReceipt ? m.at : undefined }); }
+  if (STAGING) { const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "delivered", by: who }; t.push(m); saveDB(db); return res.json({ ok: true, message: m }); }
   if (!GHL_API_TOKEN || !sale.contactId) return res.status(400).json({ error: "Texting isn't available for this job." });
   try {
     const r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
     if (!r.ok) return res.status(502).json({ error: chatProblem(r) });
-    const d2 = loadDB(); const s2 = d2.sales.find((x) => x.id === sale.id) || sale; logAudit(d2, req, s2, isReceipt ? "Receipt sent to customer" : "Text sent to customer", "", text.slice(0, 120)); if (isReceipt) { s2.receiptSentAt = new Date().toISOString(); s2.receiptSentBy = who; } saveDB(d2);
+    const d2 = loadDB(); const s2 = d2.sales.find((x) => x.id === sale.id) || sale; logAudit(d2, req, s2, "Text sent to customer", "", text.slice(0, 120)); saveDB(d2);
     res.json({ ok: true, message: { id: (r.data && (r.data.messageId || r.data.id)) || "m" + Date.now(), dir: "out", text, at: new Date().toISOString(), status: "sent", by: who } });
   } catch (e) { res.status(502).json({ error: "Couldn't reach GHL right now. The text was NOT sent." }); }
 });
@@ -5202,16 +5222,54 @@ const GHL_LOCATION_ID = process.env.GHL_LOCATION_ID || "";
 const REVIEW_LINK = (process.env.REVIEW_LINK || (STAGING ? "https://g.page/r/SAMPLE-ONLY/review" : "")).trim();
 // Shop details printed on a receipt text. SHOP_ADDRESS and SHOP_PHONE are set per shop in Railway; the test site shows clearly fake samples.
 const SHOP_ADDRESS = (process.env.SHOP_ADDRESS || (STAGING ? "123 Sample St, Sampletown" : "")).trim(), SHOP_PHONE = (process.env.SHOP_PHONE || (STAGING ? "(555) 000-0000" : "")).trim();
-function receiptTextFor(sale) {
-  const m = (n) => "$" + (Math.round(n * 100) / 100).toFixed(2), first = String(sale.customerName || "").trim().split(/\s+/)[0];
-  const lines = [`SBN Auto Styling - ${SHOP_LOCATION_LABEL}`]; const contact = [SHOP_ADDRESS, SHOP_PHONE].filter(Boolean).join(" | "); if (contact) lines.push(contact);
-  lines.push("", `Receipt${first ? " for " + first : ""}`, `${String(sale.baseService || "").trim() || "Service"}: ${m(parseFloat(sale.basePrice) || 0)}`);
-  (sale.upsells || []).forEach((u) => lines.push(`${String(u.name || "Add-on").slice(0, 40)}: ${m(parseFloat(u.price) || 0)}`));
-  const dep = depositOf(sale), how = sale.paymentMethod === "both" ? "cash and card" : sale.paymentMethod || "";
-  lines.push(`Total: ${m(saleTotal(sale))}`); if (dep > 0) lines.push(`Paid earlier (deposit): ${m(dep)}`); lines.push(`Paid today${how ? " (" + how + ")" : ""}: ${m(balanceDueOf(sale))}`);
-  lines.push("", REVIEW_LINK ? `Thank you for choosing us! If you have a minute, a review really helps: ${REVIEW_LINK}` : "Thank you for choosing us!");
-  return lines.join("\n");
+// ---- Invoices: after a job is paid, the manager sends the customer a link to a clean invoice page (with Save as PDF / Print). The page is a snapshot taken at send time. ----
+const INVOICE_PREFIX = (process.env.INVOICE_PREFIX || SHOP_LOCATION_LABEL.split(",")[0].split(/\s+/).map((w) => w[0] || "").join("")).toUpperCase().replace(/[^A-Z0-9]/g, "") || "INV";
+const invMoney = (n) => "$" + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// "KQ 2016 BMW M3 10yr coating 699$-100depo" -> "2016 BMW M3": the year and the words after it, up to the first service word, price, or symbol. The manager can fix it before sending.
+function vehicleFromTitle(car) {
+  const words = String(car || "").replace(/\s+/g, " ").trim().split(" "), yi = words.findIndex((w) => /^(19|20)\d\d$/.test(w));
+  if (yi < 0) return String(car || "").replace(/[$\d+-]+\w*/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const stop = /^(\d+yr|\d+year|coating|ceramic|tint|ppf|wrap|\+|s|r|ws|f|front|rear|full|windshield|[\d$-].*|.*\$.*)$/i, out = [words[yi]];
+  for (let i = yi + 1; i < words.length && out.length < 4; i++) { if (stop.test(words[i])) break; out.push(words[i]); }
+  return out.join(" ");
 }
+function invoiceDraftFor(sale) {
+  const dep = depositOf(sale), how = sale.paymentMethod === "both" ? "Cash and card" : sale.paymentMethod === "cash" ? "Cash" : sale.paymentMethod === "card" ? "Card" : "";
+  return { vehicle: vehicleFromTitle(sale.car), service: String(sale.baseService || "").trim() || "Service", base: parseFloat(sale.basePrice) || 0,
+    upsells: (sale.upsells || []).map((u) => ({ name: String(u.name || "Add-on").slice(0, 60), price: parseFloat(u.price) || 0 })), total: saleTotal(sale), deposit: dep, paidToday: balanceDueOf(sale), method: how };
+}
+const escHtml = (t) => String(t == null ? "" : t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function renderInvoiceHtml(inv) {
+  const row = (n, p) => `<tr><td>${escHtml(n)}</td><td>${invMoney(p)}</td></tr>`;
+  const lines = row(inv.service, inv.base) + inv.upsells.map((u) => row(u.name, u.price)).join("");
+  const day = (iso) => { try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/New_York" }); } catch (e) { return ""; } };
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Invoice ${escHtml(inv.no)} - SBN Auto Styling</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#e9ecf1;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;color:#141a24}
+.page{max-width:720px;margin:24px auto;background:#fff;padding:44px 48px;box-shadow:0 4px 24px rgba(0,0,0,.12);position:relative}.top{display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
+.brand{display:flex;gap:14px;align-items:center}.brand img{width:56px;height:56px;object-fit:contain;border-radius:8px}.brand b{font-size:19px;display:block}.brand span{font-size:12.5px;color:#5b6575;line-height:1.5;display:block}
+.inv{text-align:right}.inv h1{margin:0;font-size:28px;letter-spacing:.08em;color:#1d4ed8}.inv div{font-size:12.5px;color:#5b6575;margin-top:3px}hr{border:0;border-top:1px solid #dfe3ea;margin:26px 0}
+.meta{display:flex;gap:40px;font-size:13px;flex-wrap:wrap}.meta small{display:block;color:#8a93a3;text-transform:uppercase;letter-spacing:.06em;font-size:10.5px;margin-bottom:3px}
+table{width:100%;border-collapse:collapse;margin-top:6px;font-size:14px}th{text-align:left;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:#8a93a3;padding:8px 0;border-bottom:1px solid #dfe3ea}th:last-child,td:last-child{text-align:right}td{padding:11px 0;border-bottom:1px solid #eef0f4}
+.tot{margin-left:auto;width:290px;margin-top:14px;font-size:14px}.tot div{display:flex;justify-content:space-between;padding:5px 0;color:#3b4454}.tot .grand{font-weight:700;font-size:17px;color:#141a24;border-top:2px solid #141a24;margin-top:6px;padding-top:10px}
+.stamp{position:absolute;right:52px;top:150px;border:3px solid #16a34a;color:#16a34a;font-weight:800;letter-spacing:.14em;font-size:22px;padding:4px 14px;border-radius:6px;transform:rotate(-8deg);opacity:.85}
+.foot{margin-top:30px;font-size:13px;color:#3b4454;line-height:1.55}.btn{display:inline-block;margin-top:12px;background:#1d4ed8;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}
+.bar{max-width:720px;margin:16px auto 0;display:flex;justify-content:flex-end;gap:8px;padding:0 4px}.bar button{background:#141a24;color:#fff;font-size:13px;padding:8px 14px;border-radius:8px;border:0;cursor:pointer}
+@media(max-width:560px){.page{padding:26px 20px;margin:10px}.top{flex-direction:column}.inv{text-align:left}.meta{gap:16px}.stamp{top:178px;right:20px;font-size:18px}.tot{width:100%}}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none}.bar,.btn{display:none}}</style></head><body>
+<div class="bar"><button onclick="window.print()">Save as PDF / Print</button></div>
+<div class="page"><div class="top"><div class="brand"><img src="/logo.png" alt=""><div><b>SBN Auto Styling</b><span>${escHtml(inv.shopLabel)}${inv.address ? "<br>" + escHtml(inv.address) : ""}${inv.phone ? "<br>" + escHtml(inv.phone) : ""}</span></div></div>
+<div class="inv"><h1>INVOICE</h1><div>No. ${escHtml(inv.no)}</div><div>${escHtml(day(inv.createdAt))}</div></div></div><div class="stamp">PAID</div><hr>
+<div class="meta"><div><small>Billed to</small>${escHtml(inv.customerName || "Customer")}</div>${inv.vehicle ? `<div><small>Vehicle</small>${escHtml(inv.vehicle)}</div>` : ""}<div><small>Service date</small>${escHtml(day(inv.serviceDate))}</div>${inv.method ? `<div><small>Paid by</small>${escHtml(inv.method)}</div>` : ""}</div><hr>
+<table><tr><th>Description</th><th>Amount</th></tr>${lines}</table>
+<div class="tot">${inv.deposit > 0 ? `<div><span>Subtotal</span><span>${invMoney(inv.total)}</span></div><div><span>Deposit paid earlier</span><span>-${invMoney(inv.deposit)}</span></div>` : ""}<div class="grand"><span>${inv.deposit > 0 ? "Paid today" : "Total paid"}</span><span>${invMoney(inv.paidToday)}</span></div></div>
+<div class="foot">Thank you for choosing SBN Auto Styling!${inv.reviewLink ? ` If you have a minute, a review helps a lot:<br><a class="btn" href="${escHtml(inv.reviewLink)}">Leave a Google review</a>` : ""}</div></div></body></html>`;
+}
+app.get("/invoice/:token", (req, res) => {
+  const t = String(req.params.token || ""); const sale = /^[a-f0-9]{24}$/.test(t) ? loadDB().sales.find((x) => x.invoice && x.invoice.token === t) : null;
+  res.set("Cache-Control", "no-store"); res.set("X-Robots-Tag", "noindex");
+  if (!sale) return res.status(404).type("html").send("<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><body style='font-family:sans-serif;padding:32px'><h2>Invoice not found</h2><p>This link isn't valid. Please contact SBN Auto Styling.</p>");
+  res.type("html").send(renderInvoiceHtml({ ...sale.invoice, shopLabel: SHOP_LOCATION_LABEL, address: SHOP_ADDRESS, phone: SHOP_PHONE, reviewLink: REVIEW_LINK }));
+});
 const GHL_API_BASE = process.env.GHL_API_BASE || "https://services.leadconnectorhq.com";
 
 // A customer can have SEVERAL appointments (several cars), so "the customer's appointment" is ambiguous. This picks the
