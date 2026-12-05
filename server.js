@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-05-pdf";
+const BUILD = "2026-12-05-arrivedfix";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -2580,12 +2580,12 @@ app.get("/api/manager/unmarked-appointments", requireManager, (req, res) => {
   const todayEastern = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const cutoff = endOfDayEastern(todayEastern);
   const jobs = db.sales.filter((s) =>
-    s.date <= cutoff && !["arrived", "no_show", "cancelled"].includes(s.status) && !s.completed
+    (s.date <= cutoff || s.completed) && !["arrived", "no_show", "cancelled"].includes(s.status)
   );
   res.json(jobs.map((s) => ({
     id: s.id, date: s.date, car: s.car, customerName: s.customerName, customerPhone: s.customerPhone,
     baseService: s.baseService, basePrice: s.basePrice || 0, employeeNames: workedByLabel(s),
-    status: s.status || "pending",
+    status: s.status || "pending", serviced: !!s.completed, paid: !!s.paid,
   })).sort((a, b) => (a.date < b.date ? 1 : -1)));
 });
 
@@ -3576,6 +3576,10 @@ function patchJobHandler(req, res) {
   const db = loadDB();
   const sale = db.sales.find((s) => s.id === req.params.id);
   if (!sale) return res.status(404).json({ error: "Job not found." });
+  // A car that has been serviced or paid has shown up. A tap on Arrived used to flip it back to pending (and take it off the rep's count) without a word.
+  if (req.body.status === "pending" && sale.status === "arrived" && (sale.completed || sale.paid) && !(req.body.completed === false || req.body.paid === false)) {
+    return res.status(409).json({ error: "This car is already marked " + (sale.completed ? "Service done" : "Paid") + ", so it can't go back to pending. Undo " + (sale.completed ? "Service done" : "Paid") + " first if that was a mistake." });
+  }
   // "This is a reschedule, not a new close": keeps the job out of closing activity (the audit, the rep tracker's
   // closes, Statistics) while leaving it fully in payroll. Owner only, and always logged.
   // "Count it anyway": the owner overrides the same-day rule for ONE deal (for example the customer did come in and nobody marked it). Nothing is ever hidden without a way back.
@@ -3702,7 +3706,7 @@ function patchJobHandler(req, res) {
     }
   }
   const statusBefore = sale.status || "pending";
-  if (req.body.status !== undefined) { sale.status = req.body.status; sale.arrivedByComplete = false; if (sale.status === "cancelled") sale.cancelledManually = true; else { delete sale.cancelledManually; delete sale.preCancelStatus; } }      // someone chose the status themselves (a cancel by a person is remembered, so GHL confirming the appointment again never undoes it)
+  if (req.body.status !== undefined) { if (req.body.status !== statusBefore) logAudit(db, req, sale, "Status", statusBefore, req.body.status); sale.status = req.body.status; sale.arrivedByComplete = false; if (sale.status === "cancelled") sale.cancelledManually = true; else { delete sale.cancelledManually; delete sale.preCancelStatus; } }      // someone chose the status themselves (a cancel by a person is remembered, so GHL confirming the appointment again never undoes it)
   if (req.body.status !== undefined) stampEnded(sale, statusBefore);
   if (req.body.status !== undefined && (sale.status === "no_show" || sale.status === "cancelled") && statusBefore !== sale.status) maybeQueueMissedText(db, sale, sale.status);
   if (req.body.completed !== undefined) {

@@ -34,8 +34,7 @@
 .jc-contact { display: grid; grid-template-columns: 1.3fr 1fr; gap: 8px; margin: 10px 0 4px; }
 .jc-big { min-height: 48px; border-radius: 12px; font-size: 15px; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: transparent; color: var(--text); font-family: inherit; padding: 0 12px; }
 .jc-big.text { background: var(--cardAlt); border-color: var(--acc); }
-.jc-big.go { background: var(--green); border-color: var(--green); color: #07140e; }
-.jc-big.go.on { background: rgba(61,214,140,0.18); color: var(--green); }
+.jc-big.go.on { background: var(--green); border-color: var(--green); color: #07140e; }
 .jc-big.bad { color: var(--red); border-color: var(--red); }
 .jc-big.bad.on { background: rgba(255,107,107,0.15); }
 .jc-big.on { border-color: var(--green); color: var(--green); }
@@ -118,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-05-pdf";
+const UI_BUILD = "2026-12-05-arrivedfix";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -2186,12 +2185,19 @@ async function renderUnpaidArrived(content) {
     const jobs = await api("/api/manager/unmarked-appointments");
     clearHeightLocked(unmarkedBody);
     if (jobs.length === 0) { unmarkedBody.appendChild(el("div", { class: "muted", text: "Nothing unmarked — every past appointment has a real outcome recorded." })); return; }
-    unmarkedBody.appendChild(el("div", { class: "muted", style: "margin-bottom:10px", text: `${jobs.length} appointment${jobs.length !== 1 ? "s" : ""} from today or earlier with no recorded outcome — not arrived, no-show, cancelled, or completed.` }));
+    unmarkedBody.appendChild(el("div", { class: "muted", style: "margin-bottom:10px", text: `${jobs.length} appointment${jobs.length !== 1 ? "s" : ""} from today or earlier with no recorded outcome (not arrived, no-show or cancelled).` }));
+    const showed = jobs.filter((j) => j.serviced || j.paid);
+    if (showed.length) unmarkedBody.appendChild(el("button", { class: "primary", style: "width:100%;margin-bottom:12px", "data-act": "mark-all-arrived", text: `Mark all ${showed.length} serviced or paid car${showed.length !== 1 ? "s" : ""} as arrived`, onclick: async () => {
+      if (!confirm(`Mark ${showed.length} car${showed.length !== 1 ? "s" : ""} that are already ${"serviced or paid"} as arrived?`)) return;
+      for (const j of showed) await api(`/api/manager/jobs/${j.id}`, { method: "PATCH", body: JSON.stringify({ status: "arrived" }) });
+      loadUnmarked();
+    } }));
     jobs.forEach((j) => {
       unmarkedBody.appendChild(el("div", { class: "card" }, [
         el("div", { class: "row", style: "margin-bottom:8px" }, [
           el("div", {}, [
             el("div", { style: "font-weight:500", text: j.car }),
+            ...(j.serviced || j.paid ? [el("div", { style: "font-size:12.5px;color:var(--amber);font-weight:600", text: `${[j.serviced ? "Service done" : "", j.paid ? "Paid" : ""].filter(Boolean).join(" + ")} but not marked arrived` })] : []),
             el("div", { class: "muted", style: "font-size:12.5px", text: `${formatDateTime(j.date)}${j.customerName ? " · " + j.customerName : ""}${j.customerPhone ? " · " + j.customerPhone : ""}` }),
             el("div", { class: "muted", style: "font-size:12.5px", text: `${j.baseService || "no service set"} · ${j.employeeNames}` }),
           ]),
