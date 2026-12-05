@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-05-tax";
+const BUILD = "2026-12-05-leads";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5382,7 +5382,8 @@ function valueEligible(s, mateOk) {
 }
 // One customer bringing in several cars at once is ONE amount in GHL: the same contact's jobs whose appointments are within 7 days of each other are added together
 // (each car stays its own job in the tracker). A repeat visit months later is a separate amount, never lumped in.
-const VALUE_CLUSTER_MS = 7 * 86400000;
+const VALUE_CLUSTER_MS = 30 * 86400000;
+const LEAD_GAP_MS = 3 * 86400000;   // opportunities made within 3 days of each other are ONE lead (GHL adding a second one when a booking comes in)
 function valueCluster(db, s) {
   const mates = db.sales.filter((x) => x.contactId === s.contactId && valueEligible(x, true)).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
   let group = [s], grew = true;
@@ -5418,14 +5419,20 @@ async function runValueSync(force) {
         if (!q.ok) { if (q.status === 401 || q.status === 403) { valueBackoffUntil = Date.now() + 3600000; why = "GHL refused the lookup: this connection can't read opportunities."; } else why = `GHL lookup failed (${q.status}).`; }
         else {
           const list = (q.data && q.data.opportunities) || []; list0 = `${list.length} found for this contact`;
-          opp = list.find((o) => bases.includes(o.id)) || null;
-          if (!opp && list.length === 1) {
-            // the customer's only opportunity: it belongs to their NEWEST visit, so an older visit never writes over it
+          // A booking can make GHL add a second opportunity a moment after the ad's one. Opportunities made within 3 days of each other are ONE lead:
+          // the value goes on the OLDEST (the ad's) and the extra is left alone. If dates are missing, each stands alone and the old careful rules apply.
+          const ts = (o) => { const t = Date.parse(o.createdAt || o.dateAdded || ""); return isNaN(t) ? null : t; };
+          const leads = []; list.slice().sort((a, b) => (ts(a) || 0) - (ts(b) || 0)).forEach((o) => { const t = ts(o), last = leads[leads.length - 1]; if (last && t != null && last.t != null && t - last.t <= LEAD_GAP_MS) { last.opps.push(o); last.t = t; } else leads.push({ opps: [o], t }); });
+          const own = list.find((o) => bases.includes(o.id)) || null;
+          const lead = own ? leads.find((l) => l.opps.includes(own)) : (leads.length === 1 ? leads[0] : null);
+          if (lead && !own) {
+            // the customer's only lead belongs to their NEWEST visit, so an older visit never writes over it
             const latest = Math.max(...group.map((x) => Date.parse(x.date)));
             if (db1.sales.some((x) => x.contactId === s0.contactId && !memberIds.includes(x.id) && valueEligible(x, true) && Date.parse(x.date) > latest)) why = "This customer's only opportunity belongs to a newer visit, so this older one was left alone.";
-            else opp = list[0];
           }
-          if (!opp && !why) why = list.length ? `This customer has ${list.length} opportunities and none is clearly this job's, so nothing was touched.` : "GHL has no opportunity for this customer.";
+          if (lead && !why) opp = lead.opps[0];
+          if (!opp && !why) why = list.length ? `This customer has ${list.length} opportunities made on different days and none is clearly this job's, so nothing was touched.` : "GHL has no opportunity for this customer.";
+          if (why && list.length > 1) why += " In GHL: " + list.slice(0, 4).map((o) => `"${String(o.name || "").slice(0, 36)}" made ${ts(o) ? new Date(ts(o)).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "?"} $${Number(o.monetaryValue) || 0}`).join("; ") + ".";
         }
         const mark = (d) => d.sales.forEach((x) => { if (memberIds.includes(x.id)) { x.ghlValueSent = total; x.ghlValueLogged = total; } });
         if (opp && Math.abs((Number(opp.monetaryValue) || 0) - total) < 0.005) { const d = loadDB(); mark(d); valueLog(d, { ...who, mode, result: "already correct", oppId: opp.id, oppName: opp.name || "", from: Number(opp.monetaryValue) || 0, to: total, note: `GHL reports ${Number(opp.monetaryValue) || 0} on opportunity "${opp.name || opp.id}" (${list0}), same as the tracker, so nothing to change.` }); saveDB(d); continue; }   // already right in GHL
