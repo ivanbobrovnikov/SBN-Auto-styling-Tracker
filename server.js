@@ -2751,6 +2751,19 @@ app.get("/api/cross-location/cash-feed", (req, res) => {
   }));
   res.json({ ok: true, entries });
 });
+// Every cash and card entry in a date range (Eastern days, "to" included), for the owner's CSV download in the rep tracker. Unlike the Money feed it has no 600 cap and it includes cash received on jobs.
+app.get("/api/cross-location/cash-export", (req, res) => {
+  if (!crossSecretOk(req)) return res.status(401).json({ error: "Wrong secret." });
+  const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || "")), from = ok(req.query.from) ? req.query.from : "2000-01-01", to = ok(req.query.to) ? req.query.to : "2100-01-01";
+  const next = new Date(to + "T12:00:00Z"); next.setUTCDate(next.getUTCDate() + 1);
+  const lo = Date.parse(startOfDayEastern(from)), hi = Date.parse(startOfDayEastern(next.toISOString().slice(0, 10))), db = loadDB(), saleById = new Map(db.sales.map((x) => [x.id, x]));
+  const entries = db.cashEntries.filter((e) => { const t = Date.parse(e.timestamp); return t >= lo && t < hi && ["cardExpense", "cashOut", "bankDeposit", "cashIn"].includes(e.type); }).slice(0, 20000).map((e) => {
+    const sale = e.saleId ? saleById.get(e.saleId) : null;
+    return { id: e.id, type: e.type, amount: Number(e.amount) || 0, category: catLabel(e.category), note: e.note || "", by: e.enteredByName || "", timestamp: e.timestamp, store: e.receiptStore || "", fromJob: !!e.autoFromJob,
+      customer: sale ? sale.customerName || "" : "", car: sale ? sale.car || "" : "", notCash: !!e.notCash, hasReceipt: !!e.receiptPhoto, flagged: !!e.flagged, flagReason: e.flagReason || "" };
+  });
+  res.json({ ok: true, entries });
+});
 app.get("/api/cross-location/cash-photo/:file", (req, res) => {
   if (!crossSecretOk(req)) return res.status(401).end();
   const f = path.basename(String(req.params.file || "")), db = loadDB();
