@@ -4344,7 +4344,7 @@ function isoToEasternLocal(iso) {
 
 
 // Text and Call on the job card. Text opens the customer's GHL thread (a slide-up sheet on a phone, a side panel on a computer).
-const QUICK_REPLIES = ["Hey, your vehicle is complete and ready for you to pick up.", "Hey, we are running a little behind schedule with your vehicle.", "Hey, we are ready for you. Let us know when you are on your way.", "Thank you for choosing us! If you have a minute, we would really appreciate a review."];
+const QUICK_REPLIES = ["Hey, this is SBN Auto Styling. Your vehicle is complete and ready for you to pick up.", "Hey, this is SBN Auto Styling. We are running a little behind schedule with your vehicle.", "Hey, we are ready for you. Let us know when you are on your way.", "Thank you for choosing us! If you have a minute, we would really appreciate a review."];
 function contactRow(job, phoneDigits) {
   const calls = el("div", { class: "jc-calls" }, [
     phoneDigits ? el("a", { href: `tel:${phoneDigits}`, "data-act": "call-phone", text: "Call from phone" }) : el("span", { class: "muted", style: "font-size:12.5px;align-self:center", text: "No phone number on file" }),
