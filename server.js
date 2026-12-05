@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3000;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "change-me";
 // Release label shown on screen so a half-updated deploy (one file replaced, not the other)
 // is obvious at a glance instead of just looking "broken". Bump this with each release.
-const BUILD = "2026-12-04-ghlvalue4";
+const BUILD = "2026-12-04-solo";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -6611,15 +6611,17 @@ function buildStatistics(query) {
   const walkInsOf = (type, id) => db.sales.filter((s) => s.walkInClosedByType === type && s.walkInClosedById === id && inP(s.date) && s.status !== "cancelled" && afterRevenueStart(s, db));
   const redoAll = redoStats(db, { period: "custom", startDate: firstDay, endDate: lastDay });
   const redoOf = (type, id) => redoAll.people.find((r) => r.type === type && r.id === id) || { redos: 0, rate: null };
+  // "Solo" = the only person marked on the car: no other tech and no manager helping.
+  const soloOn = (s, id) => { const all = new Set([...saleEmployeeIds(s), ...(s.managerHelperIds || [])]); return all.size === 1 && all.has(id); };
   const people = [
-    ...db.employees.map((e) => ({ id: e.id, type: "employee", name: e.name, role: "Tech", cars: completed.filter((s) => saleEmployeeIds(s).includes(e.id)).length, list: upsellsOn("employeeId", e.id) })),
-    ...db.managers.map((m) => ({ id: m.id, type: "manager", name: m.name, role: "Manager", cars: completed.filter((s) => (s.managerHelperIds || []).includes(m.id)).length, list: upsellsOn("managerId", m.id) })),
+    ...db.employees.map((e) => ({ id: e.id, type: "employee", name: e.name, role: "Tech", cars: completed.filter((s) => saleEmployeeIds(s).includes(e.id)).length, solo: completed.filter((s) => soloOn(s, e.id)).length, list: upsellsOn("employeeId", e.id) })),
+    ...db.managers.map((m) => ({ id: m.id, type: "manager", name: m.name, role: "Manager", cars: completed.filter((s) => (s.managerHelperIds || []).includes(m.id)).length, solo: completed.filter((s) => soloOn(s, m.id)).length, list: upsellsOn("managerId", m.id) })),
   ].map((p) => {
     const w = walkInsOf(p.type, p.id), wp = w.filter((s) => s.status === "arrived" && s.paid), rd = redoOf(p.type, p.id);
-    return { name: p.name, role: p.role, carsCompleted: p.cars, upsells: p.list.length, upsellRevenue: statRound(statSum(p.list, (u) => parseFloat(u.price) || 0)),
+    return { name: p.name, role: p.role, carsCompleted: p.cars, carsSolo: p.solo, upsells: p.list.length, upsellRevenue: statRound(statSum(p.list, (u) => parseFloat(u.price) || 0)),
       walkIns: w.length, walkInPaid: wp.length, walkInRevenue: statRound(statSum(wp, (s) => parseFloat(s.basePrice) || 0)), redos: rd.redos, redoRate: rd.rate };
   }).filter((p) => p.carsCompleted || p.upsells || p.walkIns || p.redos).sort((a, b) => b.upsellRevenue - a.upsellRevenue || b.carsCompleted - a.carsCompleted);
-  const peopleTotals = { carsCompleted: people.reduce((a, p) => a + p.carsCompleted, 0), upsells: people.reduce((a, p) => a + p.upsells, 0), upsellRevenue: statRound(statSum(people, (p) => p.upsellRevenue)),
+  const peopleTotals = { carsCompleted: people.reduce((a, p) => a + p.carsCompleted, 0), carsSolo: people.reduce((a, p) => a + p.carsSolo, 0), upsells: people.reduce((a, p) => a + p.upsells, 0), upsellRevenue: statRound(statSum(people, (p) => p.upsellRevenue)),
     walkIns: people.reduce((a, p) => a + p.walkIns, 0), walkInPaid: people.reduce((a, p) => a + p.walkInPaid, 0), walkInRevenue: statRound(statSum(people, (p) => p.walkInRevenue)), redos: people.reduce((a, p) => a + p.redos, 0), redoRate: redoAll.totals.rate };
 
   // Day of week: totals, plus the AVERAGE per that weekday so a period with five Saturdays and four

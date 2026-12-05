@@ -90,7 +90,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-04-ghlvalue4";
+const UI_BUILD = "2026-12-04-solo";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -544,7 +544,7 @@ async function renderStatistics(content) {
     body.appendChild(statSection("BY SERVICE", statTable(["Service", "Jobs", "Money", "Avg ticket", "Share"], d.byService.map((x) => [x.service, String(x.jobs), money(x.revenue), money(x.avgTicket), statPct(x.share)]), "minmax(0,0.85fr) minmax(0,0.5fr) minmax(0,1.35fr) minmax(0,1.35fr) minmax(0,0.75fr)", null, 312)));
     body.appendChild(statSection("SALES REPS · RANKED BY VALUE CLOSED", statTable(["Rep", "Deals", "Closed", "Showed", "Show rate", "Commission"], d.bySalesRep.map((x) => [x.name, String(x.dealsClosed), money(x.dealValue), String(x.showed), x.showRate === null ? "—" : statPct(x.showRate), money(x.commission)]), "minmax(0,0.8fr) minmax(0,0.5fr) minmax(0,1.35fr) minmax(0,0.65fr) minmax(0,0.8fr) minmax(0,1.25fr)", 11.5, 372)));
     const pt = d.peopleTotals, redoTxt = (n, rate) => (rate === null || rate === undefined ? String(n) : `${n} (${Math.round(rate)}%)`);
-    body.appendChild(statSection("TECHS AND MANAGERS: CARS AND UPSELLS", statTable(["Name", "Role", "Cars", "Upsells", "Upsell $"], d.people.length ? [...d.people.map((x) => [x.name, x.role === "Manager" ? "Mgr" : x.role, String(x.carsCompleted), String(x.upsells), money(x.upsellRevenue)]), ["Total", "", String(pt.carsCompleted), String(pt.upsells), money(pt.upsellRevenue)]] : [], "minmax(0,1.25fr) minmax(0,0.55fr) minmax(0,0.55fr) minmax(0,0.8fr) minmax(0,1.35fr)")));
+    body.appendChild(statSection("TECHS AND MANAGERS: CARS AND UPSELLS", statTable(["Name", "Role", "Cars", "Solo", "Upsells", "Upsell $"], d.people.length ? [...d.people.map((x) => [x.name, x.role === "Manager" ? "Mgr" : x.role, String(x.carsCompleted), String(x.carsSolo || 0), String(x.upsells), money(x.upsellRevenue)]), ["Total", "", String(pt.carsCompleted), String(pt.carsSolo || 0), String(pt.upsells), money(pt.upsellRevenue)]] : [], "minmax(0,1.2fr) minmax(0,0.5fr) minmax(0,0.5fr) minmax(0,0.5fr) minmax(0,0.7fr) minmax(0,1.2fr)")));
     body.appendChild(statSection("TECHS AND MANAGERS: WALK-INS AND REDOS", statTable(["Name", "Walk-ins", "Walk-in $", "Redos"], d.people.length ? [...d.people.map((x) => [x.name, x.walkIns === x.walkInPaid ? String(x.walkIns) : `${x.walkInPaid} of ${x.walkIns}`, money(x.walkInRevenue), redoTxt(x.redos, x.redoRate)]), ["Total", pt.walkIns === pt.walkInPaid ? String(pt.walkIns) : `${pt.walkInPaid} of ${pt.walkIns}`, money(pt.walkInRevenue), redoTxt(pt.redos, pt.redoRate)]] : [], "minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr) minmax(0,1.25fr)"),
       el("div", { class: "muted", style: "font-size:11px;margin-top:6px", text: "Walk-ins: the ones they closed that arrived and were paid, out of all they closed (cancelled ones are left out). Walk-in $ is the base price of those, the same as Payroll. Redos are the ones counted against the person, with the rate out of the cars they worked." })));
 
