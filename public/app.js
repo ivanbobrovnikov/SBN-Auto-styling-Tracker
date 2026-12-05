@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-05-arrivedfix";
+const UI_BUILD = "2026-12-05-tax";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -3645,9 +3645,10 @@ async function renderShopSettings(content) {
   };
   const f = { address: field("Address on invoices", "address", "123 Main St, City, ST 00000"), phone: field("Phone on invoices", "phone", "(555) 555-5555"),
     reviewLink: field("Google review link", "reviewLink", "https://g.page/r/.../review", "Shows as a button on invoices. Leave blank for none."),
+    taxRate: field("Sales tax % on invoices", "taxRate", "6.625", "Shown on invoices as already inside the price. Blank = no tax line."),
     invoicePrefix: field("Invoice letters", "invoicePrefix", d.nextInvoice.split("-")[0], `Next invoice number: ${d.nextInvoice}`), valueFrom: field("GHL values: only jobs on or after", "valueFrom", "2026-12-05", "Blank = the last 60 days. Date like 2026-12-05.") };
   const card = el("div", { class: "card", style: "margin:0 0 12px" }); out.appendChild(card);
-  ["address", "phone", "reviewLink", "invoicePrefix"].forEach((k) => card.appendChild(f[k].node));
+  ["address", "phone", "reviewLink", "taxRate", "invoicePrefix"].forEach((k) => card.appendChild(f[k].node));
   const mode = el("select", { "data-field": "valueSync", style: "width:100%;min-height:44px;font-size:16px;padding:8px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);margin:4px 0 2px" }, [
     el("option", { value: "", text: `Use the Railway setting (currently ${d.inUse.valueSync.toUpperCase()})` }), el("option", { value: "off", text: "Off: do nothing" }), el("option", { value: "log", text: "Log only: show what it would change" }), el("option", { value: "on", text: "On: update GHL values" })]);
   mode.value = d.settings.valueSync || "";
@@ -3656,7 +3657,7 @@ async function renderShopSettings(content) {
   const status = el("div", { style: "font-size:13px;min-height:18px;margin:6px 0" });
   const save = el("button", { class: "jc-big pri", "data-act": "shop-settings-save", style: "width:100%", text: `Save for ${d.label}`, onclick: async () => {
     save.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Saving...";
-    try { await api("/api/owner/shop-settings", { method: "PUT", body: JSON.stringify({ address: f.address.input.value, phone: f.phone.input.value, reviewLink: f.reviewLink.input.value, invoicePrefix: f.invoicePrefix.input.value, valueSync: mode.value, valueFrom: f.valueFrom.input.value }) }); status.style.color = "var(--green)"; status.textContent = "Saved. It's in use now."; }
+    try { await api("/api/owner/shop-settings", { method: "PUT", body: JSON.stringify({ address: f.address.input.value, phone: f.phone.input.value, reviewLink: f.reviewLink.input.value, taxRate: f.taxRate.input.value, invoicePrefix: f.invoicePrefix.input.value, valueSync: mode.value, valueFrom: f.valueFrom.input.value }) }); status.style.color = "var(--green)"; status.textContent = "Saved. It's in use now."; }
     catch (e) { status.style.color = "var(--red)"; status.textContent = e.message; }
     save.disabled = false;
   } });
