@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-04-receiptphoto";
+const BUILD = "2026-12-04-ghlvalue4";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5245,6 +5245,99 @@ function repairTzCloses() {
   if (fixed) { saveDB(db); console.log(`[tz repair] restored ${fixed} close time(s)`); }
   return fixed;
 }
+// ---------- Keeping the GHL opportunity value equal to what the job really cost ----------
+// The people at the shops never update the value in GHL, but the ad numbers are built from it. So as soon as a job is booked with a price, its total (price plus upsells) is written
+// to that customer's opportunity, and again whenever that total changes (an upsell, a price fix), so it ends up as the full price the customer paid. GHL_VALUE_SYNC says what it may do: "off" (default, nothing), "log" (only records what it WOULD change, changes nothing) or "on".
+// It looks for jobs by itself every few minutes, so it never depends on which screen someone used to change a price. It will not guess: if it can't tell for sure which
+// opportunity belongs to the job, it skips it and says why.
+const valueMode = () => { const v = String(process.env.GHL_VALUE_SYNC || "off").toLowerCase(); return v === "on" || v === "log" ? v : "off"; };
+let valueBusy = false, valueBackoffUntil = 0;
+const VALUE_DAYS = 60, VALUE_PER_RUN = 15, VALUE_RETRY_MS = 6 * 3600000;
+function valueEligible(s) {
+  if (s.isRedo || redoFree(s) || s.status === "cancelled" || s.status === "no_show" || !s.contactId || String(s.contactId).startsWith("test-")) return false;
+  const total = Math.round(saleTotal(s) * 100) / 100; if (!(total > 0)) return false;
+  const t = Date.parse(s.date); if (isNaN(t) || Math.abs(Date.now() - t) > VALUE_DAYS * 86400000) return false;      // booked up to 60 days ahead, or done in the last 60 days
+  return true;
+}
+// One customer bringing in several cars at once is ONE amount in GHL: the same contact's jobs whose appointments are within 7 days of each other are added together
+// (each car stays its own job in the tracker). A repeat visit months later is a separate amount, never lumped in.
+const VALUE_CLUSTER_MS = 7 * 86400000;
+function valueCluster(db, s) {
+  const mates = db.sales.filter((x) => x.contactId === s.contactId && valueEligible(x)).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  let group = [s], grew = true;
+  while (grew) { grew = false; mates.forEach((x) => { if (!group.includes(x) && group.some((g) => Math.abs(Date.parse(x.date) - Date.parse(g.date)) <= VALUE_CLUSTER_MS)) { group.push(x); grew = true; } }); }
+  return group;
+}
+const valueSum = (group) => Math.round(group.reduce((t, x) => t + saleTotal(x), 0) * 100) / 100;
+function valueNeeds(s, mode, db) {
+  const total = valueSum(valueCluster(db, s)), done = mode === "on" ? s.ghlValueSent : s.ghlValueLogged;
+  if (done !== undefined && Math.abs(done - total) < 0.005) return false;
+  if (s.ghlValueSkipKey === `${total}` && Date.now() - (s.ghlValueSkipAt || 0) < VALUE_RETRY_MS) return false;       // told why last time, same number: not again for a while
+  return true;
+}
+function valueLog(db, e) { db.ghlValueLog = db.ghlValueLog || []; db.ghlValueLog.unshift({ at: new Date().toISOString(), ...e }); db.ghlValueLog = db.ghlValueLog.slice(0, 300); }
+async function ghlValueCall(method, path, body) {
+  const r = await fetch(`${GHL_API_BASE}${path}`, { method, headers: { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-07-28", Accept: "application/json", "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
+  let data = null; try { data = await r.json(); } catch (e) { /* not json */ }
+  return { ok: r.ok, status: r.status, data };
+}
+async function runValueSync(force) {
+  const mode = valueMode(); if (mode === "off" || valueBusy || !GHL_API_TOKEN || !GHL_LOCATION_ID || Date.now() < valueBackoffUntil) return { skipped: true };
+  valueBusy = true; const out = { checked: 0, changed: 0 };
+  try {
+    const db0 = loadDB(), ids = [], covered = new Set();
+    db0.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db0)).sort((a, b) => (a.date < b.date ? 1 : -1)).forEach((s) => { if (covered.has(s.id) || ids.length >= VALUE_PER_RUN) return; ids.push(s.id); valueCluster(db0, s).forEach((m) => covered.add(m.id)); });
+    for (const id of ids) {
+      const db1 = loadDB(), s0 = db1.sales.find((x) => x.id === id); if (!s0 || !valueEligible(s0)) continue;
+      const group = valueCluster(db1, s0), memberIds = group.map((x) => x.id), total = valueSum(group), bases = group.map((x) => baseOppId(x.ghlOpportunityId));
+      const who = { saleId: s0.id, customer: s0.customerName || "", car: group.length > 1 ? `${group.length} cars: ${group.map((x) => x.car || "?").join(" + ")}` : (s0.car || ""), date: s0.date };
+      let opp = null, why = "", res = null, list0 = "";
+      try {
+        const q = await ghlValueCall("GET", `/opportunities/search?location_id=${encodeURIComponent(GHL_LOCATION_ID)}&contact_id=${encodeURIComponent(s0.contactId)}&limit=20`);
+        if (!q.ok) { if (q.status === 401 || q.status === 403) { valueBackoffUntil = Date.now() + 3600000; why = "GHL refused the lookup: this connection can't read opportunities."; } else why = `GHL lookup failed (${q.status}).`; }
+        else {
+          const list = (q.data && q.data.opportunities) || []; list0 = `${list.length} found for this contact`;
+          opp = list.find((o) => bases.includes(o.id)) || null;
+          if (!opp && list.length === 1) {
+            // the customer's only opportunity: it belongs to their NEWEST visit, so an older visit never writes over it
+            const latest = Math.max(...group.map((x) => Date.parse(x.date)));
+            if (db1.sales.some((x) => x.contactId === s0.contactId && !memberIds.includes(x.id) && valueEligible(x) && Date.parse(x.date) > latest)) why = "This customer's only opportunity belongs to a newer visit, so this older one was left alone.";
+            else opp = list[0];
+          }
+          if (!opp && !why) why = list.length ? `This customer has ${list.length} opportunities and none is clearly this job's, so nothing was touched.` : "GHL has no opportunity for this customer.";
+        }
+        const mark = (d) => d.sales.forEach((x) => { if (memberIds.includes(x.id)) { x.ghlValueSent = total; x.ghlValueLogged = total; } });
+        if (opp && Math.abs((Number(opp.monetaryValue) || 0) - total) < 0.005) { const d = loadDB(); mark(d); valueLog(d, { ...who, mode, result: "already correct", oppId: opp.id, oppName: opp.name || "", from: Number(opp.monetaryValue) || 0, to: total, note: `GHL reports ${Number(opp.monetaryValue) || 0} on opportunity "${opp.name || opp.id}" (${list0}), same as the tracker, so nothing to change.` }); saveDB(d); continue; }   // already right in GHL
+        out.checked++;
+        if (opp && mode === "on") {
+          res = await ghlValueCall("PUT", `/opportunities/${encodeURIComponent(opp.id)}`, { monetaryValue: total });
+          if (!res.ok) { if (res.status === 401 || res.status === 403) { valueBackoffUntil = Date.now() + 3600000; why = "GHL refused the change: this connection isn't allowed to edit opportunities."; } else why = `GHL would not take the change (${res.status}).`; }
+        }
+      } catch (e) { why = "Couldn't reach GHL."; }
+      const d = loadDB(), s = d.sales.find((x) => x.id === id); if (!s) continue;
+      const members = d.sales.filter((x) => memberIds.includes(x.id));
+      if (why) { members.forEach((x) => { x.ghlValueSkipKey = `${total}`; x.ghlValueSkipAt = Date.now(); }); valueLog(d, { ...who, mode, result: "skipped", note: why }); }
+      else if (mode === "log") { members.forEach((x) => { x.ghlValueLogged = total; }); valueLog(d, { ...who, mode, result: "would change", oppId: opp.id, oppName: opp.name || "", from: Number(opp.monetaryValue) || 0, to: total }); }
+      else { members.forEach((x) => { x.ghlValueSent = total; x.ghlValueLogged = total; }); out.changed++; logAudit(d, GHL_SYS, s, "GHL opportunity value", String(Number(opp.monetaryValue) || 0), String(total)); valueLog(d, { ...who, mode, result: "changed", oppId: opp.id, oppName: opp.name || "", from: Number(opp.monetaryValue) || 0, to: total }); }
+      saveDB(d);
+      await new Promise((r) => setTimeout(r, 400));          // gentle with GHL's rate limit
+    }
+  } catch (e) { console.error("GHL value sync failed:", e.message); }
+  valueBusy = false; return out;
+}
+app.get("/api/owner/ghl-value-log", requireOwner, (req, res) => {
+  const db = loadDB(), mode = valueMode();
+  const near = db.sales.filter((s) => { const t = Date.parse(s.date); return !s.isRedo && !redoFree(s) && s.status !== "cancelled" && s.status !== "no_show" && saleTotal(s) > 0 && !isNaN(t) && Math.abs(Date.now() - t) <= VALUE_DAYS * 86400000; });
+  const noContact = near.filter((s) => !s.contactId);
+  res.json({ mode, connected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), jobs: near.slice(0, 6).map((s) => ({ name: s.customerName || "", car: s.car || "", total: saleTotal(s), contact: s.contactId ? String(s.contactId).slice(0, 12) + (String(s.contactId).length > 12 ? "..." : "") : "(none)", eligible: valueEligible(s), waiting: mode === "off" ? false : valueEligible(s) && valueNeeds(s, mode, db), logged: s.ghlValueLogged === undefined ? null : s.ghlValueLogged, sent: s.ghlValueSent === undefined ? null : s.ghlValueSent, skipKey: s.ghlValueSkipKey || null })), counts: { priced: near.length, noContact: noContact.length, sample: noContact.slice(0, 3).map((s) => s.customerName || s.car || "") }, waiting: mode === "off" ? 0 : db.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db)).length, log: (db.ghlValueLog || []).slice(0, 100) });
+});
+app.post("/api/owner/ghl-value-run", requireOwner, async (req, res) => {
+  if (valueMode() === "off") return res.status(400).json({ error: "This is turned off. Set GHL_VALUE_SYNC to log or on first." });
+  Date.now() < valueBackoffUntil && (valueBackoffUntil = 0);
+  if ((req.body || {}).reset) { const d = loadDB(); d.sales.forEach((x) => { delete x.ghlValueSent; delete x.ghlValueLogged; delete x.ghlValueSkipKey; delete x.ghlValueSkipAt; }); saveDB(d); }
+  const r = await runValueSync(true); res.json({ ok: true, ...r });
+});
+
 async function runTitleSync() {
   if (!GHL_API_TOKEN || !GHL_LOCATION_ID) return { skipped: true, reason: "GHL API not configured on this deployment." };
   const now = new Date();
@@ -6711,6 +6804,7 @@ const server = app.listen(PORT, () => {
   setTimeout(runTitleSync, 30 * 1000);
   try { repairTzCloses(); } catch (e) { console.error("tz repair failed:", e.message); }
   setInterval(runTitleSync, 10 * 60 * 1000);
+  setTimeout(() => { runValueSync().catch(() => {}); setInterval(() => runValueSync().catch(() => {}), 5 * 60 * 1000); }, 90 * 1000);
   if (PRICE_SWEEP_MS > 0) { setTimeout(() => { try { runTitleSweep(); } catch (e) { console.error("title sweep failed:", e.message); } }, 25 * 1000); setInterval(() => { try { runTitleSweep(); } catch (e) { console.error("title sweep failed:", e.message); } }, PRICE_SWEEP_MS); }
   setTimeout(runAutoMerge, 20 * 1000);                 // duplicates already in the system are cleaned up by themselves, now and every 10 minutes
   setInterval(runAutoMerge, 10 * 60 * 1000);

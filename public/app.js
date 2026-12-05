@@ -118,7 +118,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-04-receiptphoto";
+const UI_BUILD = "2026-12-04-ghlvalue4";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -630,7 +630,7 @@ async function renderStatistics(content) {
 const TAB_ICONS = {
   "owner-summary": "📊", "owner-stats": "📈", "owner-payroll": "💵", "owner-sales": "🗓", "manager-jobs": "🚗",
   "owner-serviced": "✅", "owner-audit": "🕐", "owner-edit-history": "📝",
-  "owner-redos": "\u{1F501}", "owner-cleanup": "🧹", "owner-attendance": "✅", "owner-search": "🔍", "owner-team": "🧰",
+  "owner-redos": "\u{1F501}", "owner-ghlvalues": "\u{1F4B2}", "owner-cleanup": "🧹", "owner-attendance": "✅", "owner-search": "🔍", "owner-team": "🧰",
   "owner-managers": "🧑‍💼", "owner-salesreps": "🤝", "owner-removed": "♻️", "owner-test": "🛠",
   "manager-performance": "📈", "manager-shop": "🏪", "sales-schedule": "📋", "sales-fullschedule": "🗓",
   "sales-performance": "📈", "schedule": "🗓", "performance": "📈",
@@ -658,7 +658,7 @@ function tabIcon(key) {
 function renderBottomNav() {
   let allTabs, primaryKeys;
   if (session.role === "owner") {
-    allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
+    allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-ghlvalues", "GHL values"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
     primaryKeys = ["owner-summary", "manager-jobs", "owner-sales", "owner-payroll"];
   } else if (session.role === "manager") {
     allTabs = [["manager-jobs", "Job status"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["manager-cash", "Cash"], ["manager-performance", "My performance"], ["manager-shop", "Shop performance"]];
@@ -714,7 +714,7 @@ function closeMoreSheet() {
 const MORE_GROUPS = [
   ["Money", ["owner-cash", "manager-cash", "owner-unpaid", "owner-stats", "owner-deadbookings"]],
   ["Jobs", ["owner-serviced", "owner-arrived", "owner-search", "owner-cleanup"]],
-  ["Records", ["owner-audit", "owner-edit-history", "owner-attendance", "manager-shop", "owner-redos"]],
+  ["Records", ["owner-audit", "owner-edit-history", "owner-attendance", "manager-shop", "owner-redos", "owner-ghlvalues"]],
   ["People", ["owner-team", "owner-managers", "owner-salesreps", "owner-removed"]],
   ["Tools", ["owner-test"]],
 ];
@@ -1105,6 +1105,7 @@ async function renderManagerTabContent(content) {
   if (currentTab === "owner-attendance") return renderAttendance(content);
   if (currentTab === "owner-cleanup") return renderCleanup(content);
   if (currentTab === "owner-redos") return renderRedos(content);
+  if (currentTab === "owner-ghlvalues") return renderGhlValues(content);
   if (currentTab === "owner-deadbookings") return renderDeadBookings(content);
   if (currentTab === "owner-team") return session.role === "owner" ? renderOwnerTeam(content) : renderManagerRoster(content);
   if (currentTab === "manager-cash") return renderCashLog(content);
@@ -1175,6 +1176,7 @@ async function renderOwnerTabContent(content) {
   if (currentTab === "owner-attendance") return renderAttendance(content);
   if (currentTab === "owner-cleanup") return renderCleanup(content);
   if (currentTab === "owner-redos") return renderRedos(content);
+  if (currentTab === "owner-ghlvalues") return renderGhlValues(content);
   if (currentTab === "owner-deadbookings") return renderDeadBookings(content);
   if (currentTab === "manager-jobs") return renderManagerJobs(content);
   if (currentTab === "owner-search") return renderSearch(content);
@@ -3581,6 +3583,37 @@ function redoFinder(redo, onLinked) {
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 300); });
   setTimeout(() => { input.focus(); search(); }, 0);
   return box;
+}
+
+
+// Shows what the automatic GHL value update has done (or would do): owner only.
+async function renderGhlValues(content) {
+  content.appendChild(el("h3", { style: "margin:0 0 6px", text: "GHL values" }));
+  content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px;line-height:1.45", text: "As soon as a job is booked with a price, its total (price plus upsells) is written to that customer's opportunity in GHL, and again whenever the total changes, so your ad numbers stay right. It only touches a job when it is sure which opportunity is the right one." }));
+  const out = el("div"); content.appendChild(out); out.appendChild(el("div", { class: "muted", text: "Loading..." }));
+  let d; try { d = await api("/api/owner/ghl-value-log"); } catch (e) { out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red)", text: e.message })); return; }
+  out.innerHTML = "";
+  const modeText = { off: "OFF: nothing is checked or changed.", log: "LOG ONLY: records what it would change, changes nothing in GHL.", on: "ON: updating GHL values for paid jobs." }[d.mode];
+  out.appendChild(el("div", { class: "card", style: `border-color:${d.mode === "on" ? "var(--green)" : d.mode === "log" ? "var(--warn)" : "var(--border)"}` }, [
+    el("div", { style: "font-weight:700", text: modeText }),
+    el("div", { class: "muted", style: "font-size:12.5px;margin-top:4px", text: !d.connected ? "GHL isn't connected on this shop, so there is nothing to do here." : d.mode === "off" ? "Turned on by the GHL_VALUE_SYNC setting for this shop (log or on)." : `${d.waiting} job${d.waiting === 1 ? "" : "s"} waiting to be checked. It checks by itself every 5 minutes.` }),
+    d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px;margin-left:8px", "data-act": "value-reset", text: "Re-check everything", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST", body: JSON.stringify({ reset: true }) }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
+    d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px", "data-act": "value-run", text: "Check now", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST" }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
+  ]));
+  if (d.counts) out.appendChild(el("div", { "data-part": "value-counts", style: `margin-top:10px;font-size:13px;color:${d.counts.noContact ? "var(--warn)" : "var(--sub)"}`, text: `${d.counts.priced} priced job${d.counts.priced === 1 ? "" : "s"} within 60 days of today. ${d.counts.noContact ? `${d.counts.noContact} of them have NO GHL contact saved on the job (${d.counts.sample.join(", ")}${d.counts.noContact > 3 ? ", ..." : ""}), so they can't be matched to an opportunity.` : "All of them have a GHL contact saved."}` }));
+  (d.jobs || []).forEach((j) => out.appendChild(el("div", { "data-part": "value-job", class: "muted", style: "font-size:12px;margin-top:6px;overflow-wrap:anywhere", text: `${j.name} \u00B7 ${j.car.slice(0, 40)} \u00B7 total ${money(j.total)} \u00B7 contact ${j.contact} \u00B7 ${j.eligible ? "can be checked" : "NOT eligible"} \u00B7 ${j.waiting ? "waiting" : "not waiting"}${j.logged != null ? ` \u00B7 logged ${money(j.logged)}` : ""}${j.sent != null ? ` \u00B7 sent ${money(j.sent)}` : ""}${j.skipKey ? ` \u00B7 skipped at ${j.skipKey}` : ""}` })));
+  if (!d.log.length) { out.appendChild(el("div", { class: "muted", style: "margin-top:12px", text: "Nothing recorded yet." })); return; }
+  d.log.forEach((e) => {
+    const color = e.result === "changed" || e.result === "already correct" ? "var(--green)" : e.result === "would change" ? "var(--warn)" : "var(--sub)";
+    out.appendChild(el("div", { class: "card", "data-part": "value-row" }, [
+      el("div", { class: "row" }, [
+        el("div", { style: "min-width:0" }, [el("div", { style: "font-weight:600", text: `${e.car || "(no title)"}` }), el("div", { class: "muted", style: "font-size:12px", text: `${e.customer || ""} \u00B7 ${formatDateTime(e.date)}` })]),
+        el("div", { style: "text-align:right;white-space:nowrap" }, [el("div", { style: `color:${color};font-size:12px;font-weight:700;text-transform:uppercase`, text: e.result }), e.to != null ? el("div", { class: "mono", text: `${money(e.from)} \u2192 ${money(e.to)}` }) : null]),
+      ]),
+      e.note ? el("div", { style: "font-size:12.5px;color:var(--sub);margin-top:4px", text: e.note }) : null,
+      el("div", { class: "muted", style: "font-size:11px;margin-top:2px", text: formatDateTime(e.at) }),
+    ]));
+  });
 }
 
 async function renderRedos(content) {
