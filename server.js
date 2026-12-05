@@ -3514,7 +3514,7 @@ app.get("/api/manager/jobs", requireManager, (req, res) => {
   const cashBySale = {};
   db.cashEntries.forEach((e) => { if (e.autoFromJob && e.saleId) cashBySale[e.saleId] = (cashBySale[e.saleId] || 0) + e.amount; });
   res.json(jobs.map((s) => ({
-    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
+    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), reviewLink: REVIEW_LINK, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
     cashPaidAmount: cashBySale[s.id] || 0, isReschedule: !!s.isReschedule, sameDayOut: sameDayOut(s), closedAtCheck: !!s.closedAtCheck,
     employeeIds: saleEmployeeIds(s), employeeNames: s.employeeNames || "Unassigned", baseService: s.baseService,
     managerHelperIds: s.managerHelperIds || [], managerHelperNames: s.managerHelperNames || "",
@@ -5192,6 +5192,8 @@ require("./recoveryapi")(app, { loadDB, saveDB, requireOwner, newId, hash, clean
 // account's data shape, piece by piece, before any import logic gets written.
 const GHL_API_TOKEN = process.env.GHL_API_TOKEN || "";
 const GHL_LOCATION_ID = process.env.GHL_LOCATION_ID || "";
+// This shop's Google review link (REVIEW_LINK, like https://g.page/r/xxxx/review). Empty = the review quick reply is hidden. The test site shows a clearly fake sample.
+const REVIEW_LINK = (process.env.REVIEW_LINK || (STAGING ? "https://g.page/r/SAMPLE-ONLY/review" : "")).trim();
 const GHL_API_BASE = process.env.GHL_API_BASE || "https://services.leadconnectorhq.com";
 
 // A customer can have SEVERAL appointments (several cars), so "the customer's appointment" is ambiguous. This picks the

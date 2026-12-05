@@ -4378,7 +4378,9 @@ function isoToEasternLocal(iso) {
 
 
 // Text and Call on the job card. Text opens the customer's GHL thread (a slide-up sheet on a phone, a side panel on a computer).
-const QUICK_REPLIES = ["Hey, this is SBN Auto Styling. Your vehicle is complete and ready for you to pick up.", "Hey, this is SBN Auto Styling. We are running a little behind schedule with your vehicle.", "Hey, we are ready for you. Let us know when you are on your way.", "Thank you for choosing us! If you have a minute, we would really appreciate a review."];
+const QUICK_REPLIES = ["Hey, this is SBN Auto Styling. Your vehicle is complete and ready for you to pick up.", "Hey, this is SBN Auto Styling. We are running a little behind schedule with your vehicle.", "Hey, we are ready for you. Let us know when you are on your way."];
+// The review message only appears when this shop has its Google review link set (REVIEW_LINK), so a customer never gets a message with no link in it.
+const quickRepliesFor = (job) => job.reviewLink ? [...QUICK_REPLIES, `Thank you for choosing us! If you have a minute, we would really appreciate a review: ${job.reviewLink}`] : QUICK_REPLIES;
 function contactRow(job, phoneDigits) {
   const calls = el("div", { class: "jc-calls" }, [
     phoneDigits ? el("a", { href: `tel:${phoneDigits}`, "data-act": "call-phone", text: "Call from phone" }) : el("span", { class: "muted", style: "font-size:12.5px;align-self:center", text: "No phone number on file" }),
@@ -4407,7 +4409,7 @@ function openChat(job, phoneDigits) {
     job.ghlContactUrl ? el("a", { href: job.ghlContactUrl, target: "_blank", rel: "noopener", text: "Call in GHL" }) : el("span", { class: "muted", style: "font-size:12.5px", text: "No GHL link" }),
   ]);
   box.appendChild(calls); box.appendChild(thread);
-  box.appendChild(el("div", { class: "jc-quick" }, QUICK_REPLIES.map((t) => el("button", { text: t, onclick: () => { ta.value = t; ta.focus(); } }))));
+  box.appendChild(el("div", { class: "jc-quick" }, quickRepliesFor(job).map((t) => el("button", { text: t, onclick: () => { ta.value = t; ta.focus(); } }))));
   box.appendChild(el("div", { style: "display:flex;gap:8px;align-items:flex-end" }, [ta, send]));
   box.appendChild(status);
   box.appendChild(el("div", { class: "muted", style: "font-size:11.5px", text: "Sends from the shop's GHL number and shows in GHL too. Replies appear here. Tap a quick reply to fill the box, then edit or send." }));
