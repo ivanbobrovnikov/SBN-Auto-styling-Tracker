@@ -1818,7 +1818,7 @@ app.post("/api/manager/jobs/:id/invoice-send", requireManager, async (req, res) 
   const who = req.auth.role === "owner" ? "Owner" : ((db.managers.find((m) => m.id === req.auth.id) || {}).name || "Manager"), d = invoiceDraftFor(sale), now = new Date().toISOString();
   const prior = sale.invoice;
   const inv = { token: prior ? prior.token : crypto.randomBytes(12).toString("hex"), no: prior ? prior.no : null, createdAt: prior ? prior.createdAt : now,
-    customerName: sale.customerName || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method };
+    customerName: sale.customerName || "", customerPhone: sale.customerPhone || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method };
   const url = `${process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, "") : (String(req.get("x-forwarded-proto") || req.protocol).split(",")[0] + "://" + req.get("host"))}/invoice/${inv.token}`;
   const first = String(sale.customerName || "").trim().split(/\s+/)[0], text = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling! Here is your invoice: ${url}`;
   if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: now, status: "delivered", by: who }; t.push(m); sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url }); }
@@ -5275,10 +5275,10 @@ table{width:100%;border-collapse:collapse;margin-top:6px;font-size:14px}th{text-
 <div class="bar"><button onclick="window.print()">Save as PDF / Print</button></div>
 <div class="page"><div class="top"><div class="brand"><img src="/logo.png" alt=""><div><b>SBN Auto Styling</b><span>${escHtml(inv.shopLabel)}${inv.address ? "<br>" + escHtml(inv.address) : ""}${inv.phone ? "<br>" + escHtml(inv.phone) : ""}</span></div></div>
 <div class="inv"><h1>INVOICE</h1><div>No. ${escHtml(inv.no)}</div><div>${escHtml(day(inv.createdAt))}</div></div></div><div class="stamp">PAID</div><hr>
-<div class="meta"><div><small>Billed to</small>${escHtml(inv.customerName || "Customer")}</div>${inv.vehicle ? `<div><small>Vehicle</small>${escHtml(inv.vehicle)}</div>` : ""}<div><small>Service date</small>${escHtml(day(inv.serviceDate))}</div>${inv.method ? `<div><small>Paid by</small>${escHtml(inv.method)}</div>` : ""}</div><hr>
+<div class="meta"><div><small>Billed to</small>${escHtml(inv.customerName || "Customer")}${inv.customerPhone ? "<br>" + escHtml(inv.customerPhone) : ""}</div>${inv.vehicle ? `<div><small>Vehicle</small>${escHtml(inv.vehicle)}</div>` : ""}<div><small>Service date</small>${escHtml(day(inv.serviceDate))}</div>${inv.method ? `<div><small>Paid by</small>${escHtml(inv.method)}</div>` : ""}</div><hr>
 <table><tr><th>Description</th><th>Amount</th></tr>${lines}</table>
 <div class="tot">${inv.deposit > 0 ? `<div><span>Subtotal</span><span>${invMoney(inv.total)}</span></div><div><span>Deposit paid earlier</span><span>-${invMoney(inv.deposit)}</span></div>` : ""}<div class="grand"><span>${inv.deposit > 0 ? "Paid today" : "Total paid"}</span><span>${invMoney(inv.paidToday)}</span></div></div>
-<div class="foot">Thank you for choosing SBN Auto Styling!${inv.reviewLink ? ` If you have a minute, a review helps a lot:<br><a class="btn" href="${escHtml(inv.reviewLink)}">Leave a Google review</a>` : ""}</div></div></body></html>`;
+<div class="foot">Thank you for choosing SBN Auto Styling! All care and warranty instructions are in the guide you were emailed.${inv.reviewLink ? ` If you have a minute, a review helps a lot:<br><a class="btn" href="${escHtml(inv.reviewLink)}">Leave a Google review</a>` : ""}</div></div></body></html>`;
 }
 app.get("/invoice/:token", (req, res) => {
   const t = String(req.params.token || ""); const sale = /^[a-f0-9]{24}$/.test(t) ? loadDB().sales.find((x) => x.invoice && x.invoice.token === t) : null;
