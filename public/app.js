@@ -57,7 +57,7 @@
 .jc-msg.out { align-self: flex-end; background: rgba(91,157,255,0.22); }
 .jc-msg small { display: block; font-size: 10.5px; color: var(--sub); margin-top: 3px; }
 .jc-quick { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
-.jc-quick button { white-space: normal; text-align: left; flex: 0 0 auto; width: 215px; min-height: 56px; padding: 6px 12px; line-height: 1.3; border-radius: 14px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit; cursor: pointer; }
+.jc-quick button { white-space: nowrap; text-align: center; flex: 0 0 auto; width: auto; min-height: 44px; padding: 6px 14px; line-height: 1.3; border-radius: 14px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit; cursor: pointer; }
 @media (min-width: 1000px) { .jc-chat { top: 0; left: auto; width: 400px; border-radius: 0; border-top: 0; border-left: 1px solid var(--border); } }
 .jp-top, .jp-tabs, .jp-close { display: none; }
 .jp-editgroup { display: none; margin-top: 8px; padding: 10px 12px; border: 0.5px dashed var(--border); border-radius: 8px; }
@@ -4411,9 +4411,16 @@ function isoToEasternLocal(iso) {
 
 
 // Text and Call on the job card. Text opens the customer's GHL thread (a slide-up sheet on a phone, a side panel on a computer).
-const QUICK_REPLIES = ["Hey, this is SBN Auto Styling. Your vehicle is complete and ready for you to pick up.", "Hey, this is SBN Auto Styling. We are running a little behind schedule with your vehicle.", "Hey, we are ready for you. Let us know when you are on your way."];
-// The review message only appears when this shop has its Google review link set (REVIEW_LINK), so a customer never gets a message with no link in it.
-const quickRepliesFor = (job) => job.reviewLink ? [...QUICK_REPLIES, `Thank you for choosing us! If you have a minute, we would really appreciate a review: ${job.reviewLink}`] : QUICK_REPLIES;
+// Quick replies in the chat: tap one to fill the box, then edit or send. Four, no more. The review ask is NOT here: it's on the invoice page.
+const firstNameOf = (job) => String(job.customerName || "").trim().split(/\s+/)[0];
+const QUICK_REPLIES = [
+  { label: "Ready for pickup", text: (j) => `Hey${firstNameOf(j) ? " " + firstNameOf(j) : ""}, this is SBN Auto Styling. Your vehicle is ready for pickup. See you soon!` },
+  { label: "Progress update", update: true },
+  { label: "Running behind", text: () => "Hey, this is SBN Auto Styling. We are running a little behind schedule with your vehicle." },
+  { label: "We're ready for you", text: () => "Hey, we are ready for you. Let us know when you are on your way." },
+];
+const UPDATE_STEPS = ["washed & prepped", "film is on", "coating applied", "curing", "final inspection"], UPDATE_TIMES = ["later today", "around 12 PM", "around 3 PM", "around 5 PM", "around 6 PM", "tomorrow"];
+const composeUpdate = (job, steps, when) => `Hey${firstNameOf(job) ? " " + firstNameOf(job) : ""}, this is SBN Auto Styling with a quick update. We're working on your vehicle${steps.length ? ". Where we're at: " + steps.join(", ") : ""}. It will be ready for pickup ${when}. We'll be in touch.`;
 // The invoice sheet: opens when a job is marked Paid (or from the Send invoice button). The manager checks the vehicle and service wording, then sends the customer a link to their invoice page.
 async function showInvoicePopup(job, quiet) {
   document.querySelectorAll(".inv-sheet").forEach((n) => n.remove());
@@ -4482,10 +4489,23 @@ function openChat(job, phoneDigits) {
     job.ghlContactUrl ? el("a", { href: job.ghlContactUrl, target: "_blank", rel: "noopener", text: "Call in GHL" }) : el("span", { class: "muted", style: "font-size:12.5px", text: "No GHL link" }),
   ]);
   box.appendChild(calls); box.appendChild(thread);
-  box.appendChild(el("div", { class: "jc-quick" }, quickRepliesFor(job).map((t) => el("button", { text: t, onclick: () => { ta.value = t; ta.focus(); } }))));
+  // Progress update: pick where the car is at (any number of steps) and when it'll be ready; the message writes itself into the box.
+  let updSteps = [], updWhen = "later today";
+  const updPanel = el("div", { "data-part": "update-builder", style: "display:none;border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:2px 0" });
+  const redraw = () => { ta.value = composeUpdate(job, updSteps, updWhen); };
+  const chip = (label, on, fn) => el("button", { type: "button", style: `font-size:12.5px;padding:6px 10px;border-radius:999px;border:1px solid ${on ? "var(--acc)" : "var(--border)"};background:${on ? "var(--acc)" : "transparent"};color:${on ? "#fff" : "var(--text)"};min-height:34px`, text: label, onclick: fn });
+  const drawUpd = () => {
+    updPanel.innerHTML = "";
+    updPanel.appendChild(el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:4px", text: "Where is the car at? (tap any)" }));
+    updPanel.appendChild(el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px" }, UPDATE_STEPS.map((t) => chip(t, updSteps.includes(t), () => { updSteps = updSteps.includes(t) ? updSteps.filter((x) => x !== t) : [...updSteps, t]; drawUpd(); redraw(); }))));
+    updPanel.appendChild(el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:4px", text: "Ready for pickup" }));
+    updPanel.appendChild(el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" }, UPDATE_TIMES.map((t) => chip(t, updWhen === t, () => { updWhen = t; drawUpd(); redraw(); }))));
+  };
+  box.appendChild(el("div", { class: "jc-quick" }, QUICK_REPLIES.map((q) => el("button", { "data-act": "quick-" + q.label.toLowerCase().replace(/[^a-z]+/g, "-"), text: q.label, onclick: () => { if (q.update) { updPanel.style.display = "block"; ta.rows = 5; drawUpd(); redraw(); } else { updPanel.style.display = "none"; ta.rows = 2; ta.value = q.text(job); } ta.focus(); } }))));
+  box.appendChild(updPanel);
   box.appendChild(el("div", { style: "display:flex;gap:8px;align-items:flex-end" }, [ta, send]));
   box.appendChild(status);
-  box.appendChild(el("div", { class: "muted", style: "font-size:11.5px", text: "Sends from the shop's GHL number and shows in GHL too. Replies appear here. Tap a quick reply to fill the box, then edit or send." }));
+  box.appendChild(el("div", { class: "muted", style: "font-size:11.5px", text: "Sends from the shop's GHL number and shows in GHL too. Replies appear here. Tap a quick reply to fill the box, then edit or send. The review link goes out with the invoice." }));
   document.body.appendChild(box);
   let last = "", disabled = false;
   const dayLabel = (iso) => { const d = new Date(iso), t = new Date(), f = (x) => x.toLocaleDateString("en-CA", { timeZone: "America/New_York" }); return f(d) === f(t) ? "Today" : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" }); };
