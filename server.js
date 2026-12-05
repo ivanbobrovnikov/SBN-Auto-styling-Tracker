@@ -6618,9 +6618,17 @@ function buildStatistics(query) {
     ...db.managers.map((m) => ({ id: m.id, type: "manager", name: m.name, role: "Manager", cars: completed.filter((s) => (s.managerHelperIds || []).includes(m.id)).length, solo: completed.filter((s) => soloOn(s, m.id)).length, list: upsellsOn("managerId", m.id) })),
   ].map((p) => {
     const w = walkInsOf(p.type, p.id), wp = w.filter((s) => s.status === "arrived" && s.paid), rd = redoOf(p.type, p.id);
-    return { name: p.name, role: p.role, carsCompleted: p.cars, carsSolo: p.solo, upsells: p.list.length, upsellRevenue: statRound(statSum(p.list, (u) => parseFloat(u.price) || 0)),
+    return { id: p.id, type: p.type, name: p.name, role: p.role, carsCompleted: p.cars, carsSolo: p.solo, upsells: p.list.length, upsellRevenue: statRound(statSum(p.list, (u) => parseFloat(u.price) || 0)),
       walkIns: w.length, walkInPaid: wp.length, walkInRevenue: statRound(statSum(wp, (s) => parseFloat(s.basePrice) || 0)), redos: rd.redos, redoRate: rd.rate };
   }).filter((p) => p.carsCompleted || p.upsells || p.walkIns || p.redos).sort((a, b) => b.upsellRevenue - a.upsellRevenue || b.carsCompleted - a.carsCompleted);
+  // The cars behind one person's numbers, with everyone else marked on each (asked for by tapping a number in the Statistics table).
+  let personCars = null;
+  if (query.person) {
+    const [pt0, pid] = String(query.person).split(":"), nameOf = (id) => (db.employees.find((e) => e.id === id) || {}).name || ((db.managers.find((m) => m.id === id) || {}).name ? db.managers.find((m) => m.id === id).name + " (mgr)" : "someone removed");
+    personCars = completed.filter((s) => pt0 === "manager" ? (s.managerHelperIds || []).includes(pid) : saleEmployeeIds(s).includes(pid))
+      .map((s) => ({ id: s.id, date: s.date, car: s.car || "", customer: s.customerName || "", others: [...saleEmployeeIds(s), ...(s.managerHelperIds || [])].filter((x) => x !== pid).map(nameOf), solo: soloOn(s, pid), otherTechs: saleEmployeeIds(s).some((x) => x !== pid), mgrHelped: (s.managerHelperIds || []).some((x) => x !== pid) }))
+      .sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 400);
+  }
   const peopleTotals = { carsCompleted: people.reduce((a, p) => a + p.carsCompleted, 0), carsSolo: people.reduce((a, p) => a + p.carsSolo, 0), upsells: people.reduce((a, p) => a + p.upsells, 0), upsellRevenue: statRound(statSum(people, (p) => p.upsellRevenue)),
     walkIns: people.reduce((a, p) => a + p.walkIns, 0), walkInPaid: people.reduce((a, p) => a + p.walkInPaid, 0), walkInRevenue: statRound(statSum(people, (p) => p.walkInRevenue)), redos: people.reduce((a, p) => a + p.redos, 0), redoRate: redoAll.totals.rate };
 
@@ -6678,7 +6686,7 @@ function buildStatistics(query) {
   return {
     period: { key: period, start: firstDay, end: lastDay }, cutoff: db.revenueStartDate || null,
     headline, previous, trend: statsTrend(db, firstDay, lastDay, today), records: statsRecords(db, today),
-    byService, bySalesRep, people, peopleTotals, byDayOfWeek, byHour, paymentMix, topUpsells, customers, leadTime, cash,
+    byService, bySalesRep, people, peopleTotals, personCars, byDayOfWeek, byHour, paymentMix, topUpsells, customers, leadTime, cash,
   };
 }
 app.get("/api/owner/statistics", requireOwner, (req, res) => res.json(buildStatistics(req.query)));
