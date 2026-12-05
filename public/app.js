@@ -119,6 +119,22 @@ const el = (tag, attrs = {}, children = []) => {
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
 const UI_BUILD = "2026-12-05-csv";
+// A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
+// So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
+(function watchForNewBuild() {
+  let shown = false;
+  const check = async () => {
+    if (shown) return;
+    try {
+      const r = await fetch("/api/version", { cache: "no-store" }); if (!r.ok) return; const v = await r.json();
+      if (!v || !v.build || v.build === UI_BUILD) return; shown = true;
+      const bar = document.createElement("button"); bar.type = "button"; bar.setAttribute("data-part", "new-build-bar"); bar.textContent = "A new version is ready. Tap here to update.";
+      bar.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99999;background:#f5a524;color:#111;font-weight:700;font-size:15px;padding:14px 12px;border:0;text-align:center;cursor:pointer";
+      bar.onclick = () => location.reload(); document.body.appendChild(bar);
+    } catch (e) { /* offline or the server is restarting: try again later */ }
+  };
+  setInterval(check, 3 * 60 * 1000); document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); }); setTimeout(check, 20 * 1000);
+})();
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
