@@ -90,7 +90,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-04-ghlvalue3";
+const UI_BUILD = "2026-12-04-ghlvalue4";
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -3569,13 +3569,14 @@ async function renderGhlValues(content) {
   out.appendChild(el("div", { class: "card", style: `border-color:${d.mode === "on" ? "var(--green)" : d.mode === "log" ? "var(--warn)" : "var(--border)"}` }, [
     el("div", { style: "font-weight:700", text: modeText }),
     el("div", { class: "muted", style: "font-size:12.5px;margin-top:4px", text: !d.connected ? "GHL isn't connected on this shop, so there is nothing to do here." : d.mode === "off" ? "Turned on by the GHL_VALUE_SYNC setting for this shop (log or on)." : `${d.waiting} job${d.waiting === 1 ? "" : "s"} waiting to be checked. It checks by itself every 5 minutes.` }),
+    d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px;margin-left:8px", "data-act": "value-reset", text: "Re-check everything", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST", body: JSON.stringify({ reset: true }) }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
     d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px", "data-act": "value-run", text: "Check now", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST" }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
   ]));
   if (d.counts) out.appendChild(el("div", { "data-part": "value-counts", style: `margin-top:10px;font-size:13px;color:${d.counts.noContact ? "var(--warn)" : "var(--sub)"}`, text: `${d.counts.priced} priced job${d.counts.priced === 1 ? "" : "s"} within 60 days of today. ${d.counts.noContact ? `${d.counts.noContact} of them have NO GHL contact saved on the job (${d.counts.sample.join(", ")}${d.counts.noContact > 3 ? ", ..." : ""}), so they can't be matched to an opportunity.` : "All of them have a GHL contact saved."}` }));
   (d.jobs || []).forEach((j) => out.appendChild(el("div", { "data-part": "value-job", class: "muted", style: "font-size:12px;margin-top:6px;overflow-wrap:anywhere", text: `${j.name} \u00B7 ${j.car.slice(0, 40)} \u00B7 total ${money(j.total)} \u00B7 contact ${j.contact} \u00B7 ${j.eligible ? "can be checked" : "NOT eligible"} \u00B7 ${j.waiting ? "waiting" : "not waiting"}${j.logged != null ? ` \u00B7 logged ${money(j.logged)}` : ""}${j.sent != null ? ` \u00B7 sent ${money(j.sent)}` : ""}${j.skipKey ? ` \u00B7 skipped at ${j.skipKey}` : ""}` })));
   if (!d.log.length) { out.appendChild(el("div", { class: "muted", style: "margin-top:12px", text: "Nothing recorded yet." })); return; }
   d.log.forEach((e) => {
-    const color = e.result === "changed" ? "var(--green)" : e.result === "would change" ? "var(--warn)" : "var(--sub)";
+    const color = e.result === "changed" || e.result === "already correct" ? "var(--green)" : e.result === "would change" ? "var(--warn)" : "var(--sub)";
     out.appendChild(el("div", { class: "card", "data-part": "value-row" }, [
       el("div", { class: "row" }, [
         el("div", { style: "min-width:0" }, [el("div", { style: "font-weight:600", text: `${e.car || "(no title)"}` }), el("div", { class: "muted", style: "font-size:12px", text: `${e.customer || ""} \u00B7 ${formatDateTime(e.date)}` })]),
