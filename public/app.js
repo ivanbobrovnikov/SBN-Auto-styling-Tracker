@@ -2011,7 +2011,7 @@ function renderYearGrid(sales, yearStr) {
 // totals; that's the owner's view specifically, on purpose.
 // Shared entry-logging form - used by both the manager's Cash Log and the owner's Cash &
 // Expenses page, so logging works identically for everyone regardless of role.
-function renderCashEntryForm(onSaved) {
+function renderCashEntryForm(onSaved, onMode) {
   // Photo first. Snap the receipt (or bank slip), the phone reads the amount off it, the person confirms it or types it, taps what it was for, and saves.
   // A card or cash expense can't be saved without a receipt photo and a bank deposit can't be saved without its slip. The server compares the typed amount with the
   // numbers read off the photo and flags a mismatch for the owner.
@@ -2021,7 +2021,7 @@ function renderCashEntryForm(onSaved) {
   function draw() {
     wrap.innerHTML = "";
     const tabs = el("div", { "data-part": "cash-modes", style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:14px" });
-    modes.forEach(([k, t]) => tabs.appendChild(el("button", { class: "jc-big" + (mode === k ? " pri" : ""), "data-act": "cash-mode-" + k, style: "min-height:46px;font-size:13.5px;padding:0 4px", text: t, onclick: () => { if (mode === k) return; mode = k; doneMsg = null; draw(); } })));
+    modes.forEach(([k, t]) => tabs.appendChild(el("button", { class: "jc-big" + (mode === k ? " pri" : ""), "data-act": "cash-mode-" + k, style: "min-height:46px;font-size:13.5px;padding:0 4px", text: t, onclick: () => { if (mode === k) return; mode = k; doneMsg = null; if (onMode) onMode(k); draw(); } })));
     wrap.appendChild(tabs);
     if (doneMsg) wrap.appendChild(el("div", { style: `font-size:13px;margin-bottom:12px;padding:10px;border-radius:10px;border:1px solid var(--border);color:${doneMsg.warn ? "var(--warn)" : "var(--green,#3ecf8e)"}`, text: doneMsg.text }));
     wrap.appendChild(mode === "cashin" ? cashInForm() : photoForm(mode));
@@ -2229,14 +2229,32 @@ async function renderUnpaidArrived(content) {
 }
 
 async function renderCashLog(content) {
+  // The list under the form is sorted into tabs (Expenses, Bank deposits, Cash received, All) and follows the form's tab, so a deposit never sits among customer payments.
+  // Expenses can be narrowed again by what was bought.
   const listEl = el("div", { style: "margin-top:16px" });
+  const KINDS = [["expenses", "Expenses", (e) => e.type === "cardExpense" || e.type === "cashOut"], ["deposits", "Bank deposits", (e) => e.type === "bankDeposit"], ["cashin", "Cash received", (e) => e.type === "cashIn"], ["all", "All", () => true]];
+  let view = "expenses", cat = "", mine = [];
 
-  async function loadMine() {
-    const mine = await api("/api/my/cash-entries");
+  function draw() {
     clearHeightLocked(listEl);
     listEl.appendChild(el("div", { class: "muted", style: "margin-bottom:8px", text: "YOUR RECENT ENTRIES" }));
     if (mine.length === 0) { listEl.appendChild(el("div", { class: "muted", text: "Nothing logged yet." })); return; }
-    mine.forEach((e) => {
+    const tabs = el("div", { "data-part": "cash-views", style: "display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:10px" });
+    KINDS.forEach(([k, t, f]) => tabs.appendChild(el("button", { class: "jc-big" + (view === k ? " pri" : ""), "data-act": "cash-view-" + k, style: "min-height:50px;font-size:12.5px;padding:2px 2px;line-height:1.2", onclick: () => { view = k; cat = ""; refresh(); } }, [el("span", { text: t }), el("br"), el("span", { style: "font-size:11px;opacity:.75", text: String(mine.filter(f).length) })])));
+    listEl.appendChild(tabs);
+    const kind = KINDS.find((x) => x[0] === view), inKind = mine.filter(kind[2]);
+    if (view === "expenses") {
+      const cats = {}; inKind.forEach((e) => { cats[e.category || "Other"] = (cats[e.category || "Other"] || 0) + 1; });
+      const names = Object.keys(cats).sort((a, b) => cats[b] - cats[a]);
+      if (names.length > 1) {
+        const chip = (label, on, fn) => el("button", { type: "button", style: `font-size:12.5px;padding:6px 10px;border-radius:999px;border:1px solid ${on ? "var(--acc)" : "var(--border)"};background:${on ? "var(--acc)" : "transparent"};color:${on ? "#fff" : "var(--text)"};min-height:34px`, text: label, onclick: fn });
+        listEl.appendChild(el("div", { "data-part": "cash-cats", style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" }, [chip(`All (${inKind.length})`, !cat, () => { cat = ""; refresh(); }), ...names.map((n) => chip(`${n} (${cats[n]})`, cat === n, () => { cat = n; refresh(); }))]));
+      }
+    }
+    const shown = view === "expenses" && cat ? inKind.filter((e) => (e.category || "Other") === cat) : inKind;
+    if (!shown.length) { listEl.appendChild(el("div", { class: "muted", style: "padding:8px 0", text: "Nothing here yet." })); return; }
+    listEl.appendChild(el("div", { "data-part": "cash-total", style: "font-size:13px;font-weight:600;margin-bottom:8px", text: `${shown.length} entr${shown.length === 1 ? "y" : "ies"} · ${money(shown.reduce((t, e) => t + (Number(e.amount) || 0), 0))}` }));
+    shown.forEach((e) => {
       const typeLabel = e.type === "cashIn" ? "Cash in" : e.type === "cashOut" ? "Cash out" : e.type === "bankDeposit" ? "Bank Deposit" : "Card expense";
       const typeColor = e.type === "cashIn" ? "var(--green)" : "var(--red)";
       listEl.appendChild(el("div", { class: "card" }, [
@@ -2258,8 +2276,10 @@ async function renderCashLog(content) {
       ]));
     });
   }
+  const refresh = () => { listEl.innerHTML = ""; draw(); };
+  async function loadMine() { mine = await api("/api/my/cash-entries"); refresh(); }
 
-  content.appendChild(renderCashEntryForm(loadMine));
+  content.appendChild(renderCashEntryForm(loadMine, (m) => { view = m === "deposit" ? "deposits" : m === "cashin" ? "cashin" : "expenses"; cat = ""; refresh(); }));
   content.appendChild(listEl);
   await loadMine();
 }

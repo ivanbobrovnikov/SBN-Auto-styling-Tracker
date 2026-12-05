@@ -2298,7 +2298,7 @@ app.get("/api/my/cash-entries", requireManager, (req, res) => {
   const db = loadDB();
   const actor = actorInfo(req, db);
   const mine = db.cashEntries.filter((e) => e.enteredByType === actor.type && e.enteredById === actor.id);
-  res.json(mine.slice(0, 50));
+  res.json(mine.slice(0, 200));      // sorted into tabs on screen, so enough to cover expenses even when job cash payments are many
 });
 
 app.patch("/api/manager/cash-entries/:id", requireManager, (req, res) => {
