@@ -57,7 +57,7 @@
 .jc-msg.out { align-self: flex-end; background: rgba(91,157,255,0.22); }
 .jc-msg small { display: block; font-size: 10.5px; color: var(--sub); margin-top: 3px; }
 .jc-quick { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
-.jc-quick button { white-space: nowrap; min-height: 38px; padding: 0 13px; border-radius: 19px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit; cursor: pointer; }
+.jc-quick button { white-space: normal; text-align: left; flex: 0 0 auto; width: 215px; min-height: 56px; padding: 6px 12px; line-height: 1.3; border-radius: 14px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit; cursor: pointer; }
 @media (min-width: 1000px) { .jc-chat { top: 0; left: auto; width: 400px; border-radius: 0; border-top: 0; border-left: 1px solid var(--border); } }
 .jp-top, .jp-tabs, .jp-close { display: none; }
 .jp-editgroup { display: none; margin-top: 8px; padding: 10px 12px; border: 0.5px dashed var(--border); border-radius: 8px; }
@@ -1996,14 +1996,14 @@ function renderCashEntryForm(onSaved) {
   // numbers read off the photo and flags a mismatch for the owner.
   const wrap = el("div", { class: "card" });
   let mode = "expense", doneMsg = null;
-  const secondary = [["deposit", "Log a bank deposit"], ["cashin", "Log cash received"]];
+  const modes = [["expense", "New expense"], ["deposit", "Bank deposit"], ["cashin", "Cash received"]];
   function draw() {
     wrap.innerHTML = "";
+    const tabs = el("div", { "data-part": "cash-modes", style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:14px" });
+    modes.forEach(([k, t]) => tabs.appendChild(el("button", { class: "jc-big" + (mode === k ? " pri" : ""), "data-act": "cash-mode-" + k, style: "min-height:46px;font-size:13.5px;padding:0 4px", text: t, onclick: () => { if (mode === k) return; mode = k; doneMsg = null; draw(); } })));
+    wrap.appendChild(tabs);
     if (doneMsg) wrap.appendChild(el("div", { style: `font-size:13px;margin-bottom:12px;padding:10px;border-radius:10px;border:1px solid var(--border);color:${doneMsg.warn ? "var(--warn)" : "var(--green,#3ecf8e)"}`, text: doneMsg.text }));
     wrap.appendChild(mode === "cashin" ? cashInForm() : photoForm(mode));
-    const links = el("div", { style: "display:flex;justify-content:center;gap:20px;margin-top:12px;flex-wrap:wrap" });
-    [["expense", "Log an expense"], ...secondary].filter(([k]) => k !== mode).forEach(([k, t]) => links.appendChild(el("button", { class: "ghost", style: "font-size:13px;border:0;background:none;color:var(--acc)", text: t, onclick: () => { mode = k; doneMsg = null; draw(); } })));
-    wrap.appendChild(links);
   }
   const label = (t) => el("div", { style: "font-size:13px;font-weight:600;margin:0 0 8px" }, [el("span", { text: t })]);
   const bigBtn = (t, onclick, style) => el("button", { class: "primary", style: "min-height:50px;width:100%;font-size:15px;" + (style || ""), text: t, onclick });
@@ -4344,7 +4344,7 @@ function isoToEasternLocal(iso) {
 
 
 // Text and Call on the job card. Text opens the customer's GHL thread (a slide-up sheet on a phone, a side panel on a computer).
-const QUICK_REPLIES = ["Your car is ready", "Running about 15 minutes behind", "See you at your appointment time", "Need anything else?"];
+const QUICK_REPLIES = ["Hey, your vehicle is complete and ready for you to pick up.", "Hey, we are running a little behind schedule with your vehicle.", "Hey, we are ready for you. Let us know when you are on your way.", "Thank you for choosing us! If you have a minute, we would really appreciate a review."];
 function contactRow(job, phoneDigits) {
   const calls = el("div", { class: "jc-calls" }, [
     phoneDigits ? el("a", { href: `tel:${phoneDigits}`, "data-act": "call-phone", text: "Call from phone" }) : el("span", { class: "muted", style: "font-size:12.5px;align-self:center", text: "No phone number on file" }),
@@ -4407,6 +4407,7 @@ function openChat(job, phoneDigits) {
 }
 
 async function renderManagerJobs(content) {
+  closeChat();
   // The board next to its panel needs room, so this one screen may use the full width of a computer or tablet.
   document.getElementById("app").classList.add("app-wide");
   // Status board + list, with one permanent panel for the selected job (its notes sit on the right).
@@ -4512,7 +4513,7 @@ async function renderManagerJobs(content) {
     panelHost.scrollTop = lastRenderedId === selectedId ? keep : 0; // stay put across a refresh, start at the top for a different job
     lastRenderedId = selectedId;
   };
-  const select = (id) => { selectedId = id; panelOpen = true; renderPanel(); };
+  const select = (id) => { if (id !== selectedId) closeChat(); selectedId = id; panelOpen = true; renderPanel(); };
   const focusPayment = (id) => {
     const e = entries.find((x) => x.job.id === id);
     if (!e) return;
@@ -4767,7 +4768,7 @@ async function renderManagerJobs(content) {
     drawLateBanner(jobs, p.date);
     clearAll();
     entries.length = 0;
-    if (p.date !== lastDay) { lastDay = p.date; didAutoScroll = false; selectedId = null; panelOpen = false; }
+    if (p.date !== lastDay) { lastDay = p.date; didAutoScroll = false; selectedId = null; panelOpen = false; closeChat(); }
     emptyMsg.style.display = jobs.length === 0 ? "" : "none";
     if (jobs.length === 0) { finishRender(); return; }
     jobs.sort((a, b) => (a.date < b.date ? -1 : 1)).forEach((job) => {
