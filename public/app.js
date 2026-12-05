@@ -3561,14 +3561,14 @@ function redoFinder(redo, onLinked) {
 // Shows what the automatic GHL value update has done (or would do): owner only.
 async function renderGhlValues(content) {
   content.appendChild(el("h3", { style: "margin:0 0 6px", text: "GHL values" }));
-  content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px;line-height:1.45", text: "When a job is marked paid, its final total (price plus upsells) is written to that customer's opportunity in GHL, so your ad numbers stay right. It only touches a job when it is sure which opportunity is the right one." }));
+  content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px;line-height:1.45", text: "As soon as a job is booked with a price, its total (price plus upsells) is written to that customer's opportunity in GHL, and again whenever the total changes, so your ad numbers stay right. It only touches a job when it is sure which opportunity is the right one." }));
   const out = el("div"); content.appendChild(out); out.appendChild(el("div", { class: "muted", text: "Loading..." }));
   let d; try { d = await api("/api/owner/ghl-value-log"); } catch (e) { out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red)", text: e.message })); return; }
   out.innerHTML = "";
   const modeText = { off: "OFF: nothing is checked or changed.", log: "LOG ONLY: records what it would change, changes nothing in GHL.", on: "ON: updating GHL values for paid jobs." }[d.mode];
   out.appendChild(el("div", { class: "card", style: `border-color:${d.mode === "on" ? "var(--green)" : d.mode === "log" ? "var(--warn)" : "var(--border)"}` }, [
     el("div", { style: "font-weight:700", text: modeText }),
-    el("div", { class: "muted", style: "font-size:12.5px;margin-top:4px", text: !d.connected ? "GHL isn't connected on this shop, so there is nothing to do here." : d.mode === "off" ? "Turned on by the GHL_VALUE_SYNC setting for this shop (log or on)." : `${d.waiting} paid job${d.waiting === 1 ? "" : "s"} waiting to be checked. It checks by itself every 5 minutes.` }),
+    el("div", { class: "muted", style: "font-size:12.5px;margin-top:4px", text: !d.connected ? "GHL isn't connected on this shop, so there is nothing to do here." : d.mode === "off" ? "Turned on by the GHL_VALUE_SYNC setting for this shop (log or on)." : `${d.waiting} job${d.waiting === 1 ? "" : "s"} waiting to be checked. It checks by itself every 5 minutes.` }),
     d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px", "data-act": "value-run", text: "Check now", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST" }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
   ]));
   if (!d.log.length) { out.appendChild(el("div", { class: "muted", style: "margin-top:12px", text: "Nothing recorded yet." })); return; }

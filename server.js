@@ -5190,17 +5190,17 @@ function repairTzCloses() {
   return fixed;
 }
 // ---------- Keeping the GHL opportunity value equal to what the job really cost ----------
-// The people at the shops never update the value in GHL, but the ad numbers are built from it. So once a job is PAID, its final total (price plus upsells) is written
-// to that customer's opportunity. GHL_VALUE_SYNC says what it may do: "off" (default, nothing), "log" (only records what it WOULD change, changes nothing) or "on".
+// The people at the shops never update the value in GHL, but the ad numbers are built from it. So as soon as a job is booked with a price, its total (price plus upsells) is written
+// to that customer's opportunity, and again whenever that total changes (an upsell, a price fix), so it ends up as the full price the customer paid. GHL_VALUE_SYNC says what it may do: "off" (default, nothing), "log" (only records what it WOULD change, changes nothing) or "on".
 // It looks for jobs by itself every few minutes, so it never depends on which screen someone used to change a price. It will not guess: if it can't tell for sure which
 // opportunity belongs to the job, it skips it and says why.
 const valueMode = () => { const v = String(process.env.GHL_VALUE_SYNC || "off").toLowerCase(); return v === "on" || v === "log" ? v : "off"; };
 let valueBusy = false, valueBackoffUntil = 0;
 const VALUE_DAYS = 60, VALUE_PER_RUN = 15, VALUE_RETRY_MS = 6 * 3600000;
 function valueEligible(s) {
-  if (!s.paid || s.isRedo || redoFree(s) || s.status === "cancelled" || s.status === "no_show" || !s.contactId || String(s.contactId).startsWith("test-")) return false;
+  if (s.isRedo || redoFree(s) || s.status === "cancelled" || s.status === "no_show" || !s.contactId || String(s.contactId).startsWith("test-")) return false;
   const total = Math.round(saleTotal(s) * 100) / 100; if (!(total > 0)) return false;
-  const t = Date.parse(s.date); if (isNaN(t) || Date.now() - t > VALUE_DAYS * 86400000) return false;
+  const t = Date.parse(s.date); if (isNaN(t) || Math.abs(Date.now() - t) > VALUE_DAYS * 86400000) return false;      // booked up to 60 days ahead, or done in the last 60 days
   return true;
 }
 function valueNeeds(s, mode) {
