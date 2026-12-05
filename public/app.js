@@ -4470,7 +4470,7 @@ async function showInvoicePopup(job, quiet) {
   const send = el("button", { class: "jc-big pri", "data-act": "invoice-send", style: "width:100%", text: d.sentAt ? "Send again" : `Send invoice to ${first}` });
   body.innerHTML = "";
   body.appendChild(el("div", { style: "font-size:19px;font-weight:700;margin-bottom:2px", text: d.sentAt ? "Invoice already sent" : "Send the invoice?" }));
-  body.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px", text: d.sentAt ? `${d.customerName} already got one${d.no ? " (" + d.no + ")" : ""}. Sending again texts the same link with the wording below.` : `${d.customerName || "The customer"} gets a text with a link to a paid invoice they can save as a PDF.` }));
+  body.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px", text: d.sentAt ? `${d.customerName} already got one${d.no ? " (" + d.no + ")" : ""}. Sending again texts the same link with the wording below.` : `${d.customerName || "The customer"} gets a text with the paid invoice as a PDF attachment and a link to it.` }));
   body.appendChild(el("label", { class: "muted", style: "font-size:12px", text: "Vehicle" })); body.appendChild(veh);
   body.appendChild(el("label", { class: "muted", style: "font-size:12px", text: "Service (first line of the invoice)" })); body.appendChild(svc);
   const m = (n) => "$" + Number(n).toFixed(2), lines = [[d.service, d.base], ...d.upsells.map((u) => [u.name, u.price])];
@@ -4488,7 +4488,7 @@ async function showInvoicePopup(job, quiet) {
       const r = await api(`/api/manager/jobs/${job.id}/invoice-send`, { method: "POST", body: JSON.stringify({ vehicle: veh.value, service: svc.value }) });
       job.receiptSentAt = r.sentAt || new Date().toISOString();
       document.querySelectorAll("[data-act=job-receipt]").forEach((b) => { b.textContent = `Invoice sent ${new Date(job.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} · send again`; b.style.borderColor = ""; b.style.color = ""; });
-      status.style.color = "var(--green)"; status.textContent = "Sent."; setTimeout(() => overlay.remove(), 700);
+      status.style.color = r.attached ? "var(--green)" : "var(--warn)"; status.textContent = r.attached ? "Sent with the PDF attached." : "Sent with the link only. The PDF could not be attached."; setTimeout(() => overlay.remove(), r.attached ? 900 : 2500);
     } catch (e) { status.style.color = "var(--red)"; status.textContent = e.message || "Couldn't send. Nothing was sent."; send.disabled = false; }
   };
 }
