@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-05-arrivedfix";
+const BUILD = "2026-12-05-leads";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -1818,7 +1818,7 @@ app.post("/api/manager/jobs/:id/invoice-send", requireManager, async (req, res) 
   const who = req.auth.role === "owner" ? "Owner" : ((db.managers.find((m) => m.id === req.auth.id) || {}).name || "Manager"), d = invoiceDraftFor(sale), now = new Date().toISOString();
   const prior = sale.invoice;
   const inv = { token: prior ? prior.token : crypto.randomBytes(12).toString("hex"), no: prior ? prior.no : null, createdAt: prior ? prior.createdAt : now,
-    customerName: sale.customerName || "", customerPhone: sale.customerPhone || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method };
+    customerName: sale.customerName || "", customerPhone: sale.customerPhone || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method, ...invoiceTax(d.total) };
   const url = `${process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, "") : (String(req.get("x-forwarded-proto") || req.protocol).split(",")[0] + "://" + req.get("host"))}/invoice/${inv.token}`;
   const first = String(sale.customerName || "").trim().split(/\s+/)[0], text = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling! Here is your invoice: ${url}`;
   if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text: text + (buildInvoicePdf ? " [PDF attached]" : ""), at: now, status: "delivered", by: who }; t.push(m); inv.attached = !!buildInvoicePdf; sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url, attached: !!buildInvoicePdf }); }
@@ -5247,6 +5247,8 @@ const pickSetting = (key, envName, sample) => { const v = String(shopSet()[key] 
 const reviewLink = () => pickSetting("reviewLink", "REVIEW_LINK", "https://g.page/r/SAMPLE-ONLY/review");
 const shopAddress = () => pickSetting("address", "SHOP_ADDRESS", "123 Sample St, Sampletown");
 const shopPhone = () => pickSetting("phone", "SHOP_PHONE", "(555) 000-0000");
+// Sales tax % for the invoice (for example 6.625). The prices in the tracker are what the customer paid, so the tax is shown as already inside the price: nothing the tracker, payroll or commission counts changes.
+const taxRate = () => { const v = parseFloat(pickSetting("taxRate", "TAX_RATE", "6.625")); return v > 0 && v <= 25 ? v : 0; };
 // ---- Invoices: after a job is paid, the manager sends the customer a link to a clean invoice page (with Save as PDF / Print). The page is a snapshot taken at send time. ----
 const invoicePrefix = () => (pickSetting("invoicePrefix", "INVOICE_PREFIX", "") || SHOP_LOCATION_LABEL.split(",")[0].split(/\s+/).map((w) => w[0] || "").join("")).toUpperCase().replace(/[^A-Z0-9]/g, "") || "INV";
 const invMoney = (n) => "$" + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -5258,6 +5260,7 @@ function vehicleFromTitle(car) {
   for (let i = yi + 1; i < words.length && out.length < 4; i++) { if (stop.test(words[i])) break; out.push(words[i]); }
   return out.join(" ");
 }
+function invoiceTax(total) { const r = taxRate(); if (!r || !(total > 0)) return { taxRate: 0, tax: 0 }; const tax = Math.round((total - total / (1 + r / 100)) * 100) / 100; return { taxRate: r, tax }; }
 function invoiceDraftFor(sale) {
   const dep = depositOf(sale), how = sale.paymentMethod === "both" ? "Cash and card" : sale.paymentMethod === "cash" ? "Cash" : sale.paymentMethod === "card" ? "Card" : "";
   return { vehicle: vehicleFromTitle(sale.car), service: String(sale.baseService || "").trim() || "Service", base: parseFloat(sale.basePrice) || 0,
@@ -5288,7 +5291,7 @@ table{width:100%;border-collapse:collapse;margin-top:6px;font-size:14px}th{text-
 <div class="inv"><h1>INVOICE</h1><div>No. ${escHtml(inv.no)}</div><div>${escHtml(day(inv.createdAt))}</div></div></div><div class="stamp">PAID</div><hr>
 <div class="meta"><div><small>Billed to</small>${escHtml(inv.customerName || "Customer")}${inv.customerPhone ? "<br>" + escHtml(inv.customerPhone) : ""}</div>${inv.vehicle ? `<div><small>Vehicle</small>${escHtml(inv.vehicle)}</div>` : ""}<div><small>Service date</small>${escHtml(day(inv.serviceDate))}</div>${inv.method ? `<div><small>Paid by</small>${escHtml(inv.method)}</div>` : ""}</div><hr>
 <table><tr><th>Description</th><th>Amount</th></tr>${lines}</table>
-<div class="tot">${inv.deposit > 0 ? `<div><span>Subtotal</span><span>${invMoney(inv.total)}</span></div><div><span>Deposit paid earlier</span><span>-${invMoney(inv.deposit)}</span></div>` : ""}<div class="grand"><span>${inv.deposit > 0 ? "Paid today" : "Total paid"}</span><span>${invMoney(inv.paidToday)}</span></div></div>
+<div class="tot">${inv.tax > 0 ? `<div><span>Price before tax</span><span>${invMoney(inv.total - inv.tax)}</span></div><div><span>Sales tax (${escHtml(inv.taxRate)}%)</span><span>${invMoney(inv.tax)}</span></div><div><span>Total</span><span>${invMoney(inv.total)}</span></div>` : inv.deposit > 0 ? `<div><span>Subtotal</span><span>${invMoney(inv.total)}</span></div>` : ""}${inv.deposit > 0 ? `<div><span>Deposit paid earlier</span><span>-${invMoney(inv.deposit)}</span></div>` : ""}<div class="grand"><span>${inv.deposit > 0 ? "Paid today" : "Total paid"}</span><span>${invMoney(inv.paidToday)}</span></div></div>
 <div class="foot">Thank you for choosing SBN Auto Styling! All care and warranty instructions are in the guide you were emailed.</div>${inv.reviewLink ? `<div class="review"><div aria-label="5 stars">${STAR_SVG.repeat(5)}</div><div class="rt">How did we do?</div><div class="rs">A quick review helps a lot.</div><a class="btn" href="${escHtml(inv.reviewLink)}">Leave a Google review</a></div>` : ""}</div></body></html>`;
 }
 let buildInvoicePdf = null; try { buildInvoicePdf = require("./invoice-pdf").buildInvoicePdf; } catch (e) { console.error("Invoice PDF unavailable (the invoice page still works):", e.message); }
@@ -5379,7 +5382,8 @@ function valueEligible(s, mateOk) {
 }
 // One customer bringing in several cars at once is ONE amount in GHL: the same contact's jobs whose appointments are within 7 days of each other are added together
 // (each car stays its own job in the tracker). A repeat visit months later is a separate amount, never lumped in.
-const VALUE_CLUSTER_MS = 7 * 86400000;
+const VALUE_CLUSTER_MS = 30 * 86400000;
+const LEAD_GAP_MS = 3 * 86400000;   // opportunities made within 3 days of each other are ONE lead (GHL adding a second one when a booking comes in)
 function valueCluster(db, s) {
   const mates = db.sales.filter((x) => x.contactId === s.contactId && valueEligible(x, true)).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
   let group = [s], grew = true;
@@ -5415,14 +5419,20 @@ async function runValueSync(force) {
         if (!q.ok) { if (q.status === 401 || q.status === 403) { valueBackoffUntil = Date.now() + 3600000; why = "GHL refused the lookup: this connection can't read opportunities."; } else why = `GHL lookup failed (${q.status}).`; }
         else {
           const list = (q.data && q.data.opportunities) || []; list0 = `${list.length} found for this contact`;
-          opp = list.find((o) => bases.includes(o.id)) || null;
-          if (!opp && list.length === 1) {
-            // the customer's only opportunity: it belongs to their NEWEST visit, so an older visit never writes over it
+          // A booking can make GHL add a second opportunity a moment after the ad's one. Opportunities made within 3 days of each other are ONE lead:
+          // the value goes on the OLDEST (the ad's) and the extra is left alone. If dates are missing, each stands alone and the old careful rules apply.
+          const ts = (o) => { const t = Date.parse(o.createdAt || o.dateAdded || ""); return isNaN(t) ? null : t; };
+          const leads = []; list.slice().sort((a, b) => (ts(a) || 0) - (ts(b) || 0)).forEach((o) => { const t = ts(o), last = leads[leads.length - 1]; if (last && t != null && last.t != null && t - last.t <= LEAD_GAP_MS) { last.opps.push(o); last.t = t; } else leads.push({ opps: [o], t }); });
+          const own = list.find((o) => bases.includes(o.id)) || null;
+          const lead = own ? leads.find((l) => l.opps.includes(own)) : (leads.length === 1 ? leads[0] : null);
+          if (lead && !own) {
+            // the customer's only lead belongs to their NEWEST visit, so an older visit never writes over it
             const latest = Math.max(...group.map((x) => Date.parse(x.date)));
             if (db1.sales.some((x) => x.contactId === s0.contactId && !memberIds.includes(x.id) && valueEligible(x, true) && Date.parse(x.date) > latest)) why = "This customer's only opportunity belongs to a newer visit, so this older one was left alone.";
-            else opp = list[0];
           }
-          if (!opp && !why) why = list.length ? `This customer has ${list.length} opportunities and none is clearly this job's, so nothing was touched.` : "GHL has no opportunity for this customer.";
+          if (lead && !why) opp = lead.opps[0];
+          if (!opp && !why) why = list.length ? `This customer has ${list.length} opportunities made on different days and none is clearly this job's, so nothing was touched.` : "GHL has no opportunity for this customer.";
+          if (why && list.length > 1) why += " In GHL: " + list.slice(0, 4).map((o) => `"${String(o.name || "").slice(0, 36)}" made ${ts(o) ? new Date(ts(o)).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "?"} $${Number(o.monetaryValue) || 0}`).join("; ") + ".";
         }
         const mark = (d) => d.sales.forEach((x) => { if (memberIds.includes(x.id)) { x.ghlValueSent = total; x.ghlValueLogged = total; } });
         if (opp && Math.abs((Number(opp.monetaryValue) || 0) - total) < 0.005) { const d = loadDB(); mark(d); valueLog(d, { ...who, mode, result: "already correct", oppId: opp.id, oppName: opp.name || "", from: Number(opp.monetaryValue) || 0, to: total, note: `GHL reports ${Number(opp.monetaryValue) || 0} on opportunity "${opp.name || opp.id}" (${list0}), same as the tracker, so nothing to change.` }); saveDB(d); continue; }   // already right in GHL
@@ -5444,13 +5454,14 @@ async function runValueSync(force) {
   valueBusy = false; return out;
 }
 app.get("/api/owner/shop-settings", requireOwner, (req, res) => {
-  const set = shopSet(); res.json({ label: SHOP_LOCATION_LABEL, staging: STAGING, settings: { address: set.address || "", phone: set.phone || "", reviewLink: set.reviewLink || "", invoicePrefix: set.invoicePrefix || "", valueSync: set.valueSync || "", valueFrom: set.valueFrom || "" },
-    inUse: { address: shopAddress(), phone: shopPhone(), reviewLink: reviewLink(), invoicePrefix: invoicePrefix(), valueSync: valueMode(), valueFrom: valueFromStr() },
+  const set = shopSet(); res.json({ label: SHOP_LOCATION_LABEL, staging: STAGING, settings: { address: set.address || "", phone: set.phone || "", reviewLink: set.reviewLink || "", invoicePrefix: set.invoicePrefix || "", taxRate: set.taxRate || "", valueSync: set.valueSync || "", valueFrom: set.valueFrom || "" },
+    inUse: { address: shopAddress(), phone: shopPhone(), reviewLink: reviewLink(), invoicePrefix: invoicePrefix(), taxRate: taxRate() ? String(taxRate()) : "", valueSync: valueMode(), valueFrom: valueFromStr() },
     ghlConnected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), nextInvoice: `${invoicePrefix()}-${(loadDB().invoiceSeq || 1000) + 1}` });
 });
 app.put("/api/owner/shop-settings", requireOwner, (req, res) => {
-  const b = req.body || {}, clean = (v, n) => String(v == null ? "" : v).trim().slice(0, n), out = { address: clean(b.address, 160), phone: clean(b.phone, 40), reviewLink: clean(b.reviewLink, 300), invoicePrefix: clean(b.invoicePrefix, 6).toUpperCase().replace(/[^A-Z0-9]/g, ""), valueSync: clean(b.valueSync, 5).toLowerCase(), valueFrom: clean(b.valueFrom, 10) };
+  const b = req.body || {}, clean = (v, n) => String(v == null ? "" : v).trim().slice(0, n), out = { address: clean(b.address, 160), phone: clean(b.phone, 40), reviewLink: clean(b.reviewLink, 300), taxRate: clean(b.taxRate, 8).replace(/%/g, "").trim(), invoicePrefix: clean(b.invoicePrefix, 6).toUpperCase().replace(/[^A-Z0-9]/g, ""), valueSync: clean(b.valueSync, 5).toLowerCase(), valueFrom: clean(b.valueFrom, 10) };
   if (out.reviewLink && !/^https:\/\/[^\s]+$/i.test(out.reviewLink)) return res.status(400).json({ error: "The review link must start with https://" });
+  if (out.taxRate && !(/^\d{1,2}(\.\d{1,4})?$/.test(out.taxRate) && parseFloat(out.taxRate) <= 25)) return res.status(400).json({ error: "Sales tax must be a percent like 6.625 (0 to 25)." });
   if (out.valueSync && !["off", "log", "on"].includes(out.valueSync)) return res.status(400).json({ error: "GHL values must be off, log only, or on." });
   if (out.valueFrom && !(/^\d{4}-\d{2}-\d{2}$/.test(out.valueFrom) && !isNaN(Date.parse(out.valueFrom)))) return res.status(400).json({ error: "The start date must look like 2026-12-05." });
   const db = loadDB(), before = db.shopSettings || {}; db.shopSettings = out;

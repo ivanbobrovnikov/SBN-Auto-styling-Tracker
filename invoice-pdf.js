@@ -41,7 +41,8 @@ function buildInvoicePdf(inv) {
   shown.forEach(([name, price]) => { const ls = wrap(name, 10.5, R - M - 110, false); y -= 8; ls.forEach((l, i) => { y -= 13; text(l, M, y, 10.5); if (i === 0 && price != null) text(money(price), R, y, 10.5, { align: "right" }); }); y -= 6; hline(y, "#eef0f4"); });
   // totals
   y -= 8; const tl = R - 210; const trow = (l, v, o = {}) => { y -= o.gap || 16; text(l, tl, y, o.size || 10, { color: o.color || "#3b4454", bold: o.bold }); text(v, R, y, o.size || 10, { align: "right", bold: o.bold, color: o.color || "#3b4454" }); };
-  if (inv.deposit > 0) { trow("Subtotal", money(inv.total)); trow("Deposit paid earlier", "-" + money(inv.deposit)); }
+  if (inv.tax > 0) { trow("Price before tax", money(inv.total - inv.tax)); trow(`Sales tax (${inv.taxRate}%)`, money(inv.tax)); trow("Total", money(inv.total)); } else if (inv.deposit > 0) trow("Subtotal", money(inv.total));
+  if (inv.deposit > 0) trow("Deposit paid earlier", "-" + money(inv.deposit));
   y -= 6; ops.push(`${rgb(INK)} RG 1.5 w ${tl} ${f2(y)} m ${R} ${f2(y)} l S`);
   trow(inv.deposit > 0 ? "Paid today" : "Total paid", money(inv.paidToday), { bold: true, size: 13, color: INK, gap: 20 });
   // footer
