@@ -34,8 +34,7 @@
 .jc-contact { display: grid; grid-template-columns: 1.3fr 1fr; gap: 8px; margin: 10px 0 4px; }
 .jc-big { min-height: 48px; border-radius: 12px; font-size: 15px; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: transparent; color: var(--text); font-family: inherit; padding: 0 12px; }
 .jc-big.text { background: var(--cardAlt); border-color: var(--acc); }
-.jc-big.go { background: var(--green); border-color: var(--green); color: #07140e; }
-.jc-big.go.on { background: rgba(61,214,140,0.18); color: var(--green); }
+.jc-big.go.on { background: var(--green); border-color: var(--green); color: #07140e; }
 .jc-big.bad { color: var(--red); border-color: var(--red); }
 .jc-big.bad.on { background: rgba(255,107,107,0.15); }
 .jc-big.on { border-color: var(--green); color: var(--green); }
@@ -118,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-05-pdf";
+const UI_BUILD = "2026-12-05-arrivedbtn";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
