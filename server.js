@@ -1821,11 +1821,11 @@ app.post("/api/manager/jobs/:id/invoice-send", requireManager, async (req, res) 
     customerName: sale.customerName || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method };
   const url = `${process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, "") : (String(req.get("x-forwarded-proto") || req.protocol).split(",")[0] + "://" + req.get("host"))}/invoice/${inv.token}`;
   const first = String(sale.customerName || "").trim().split(/\s+/)[0], text = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling! Here is your invoice: ${url}`;
-  if (STAGING) { if (!inv.no) inv.no = `${INVOICE_PREFIX}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: now, status: "delivered", by: who }; t.push(m); sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url }); }
+  if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text, at: now, status: "delivered", by: who }; t.push(m); sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url }); }
   try {
     const r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
     if (!r.ok) return res.status(502).json({ error: chatProblem(r) });
-    const d2 = loadDB(), s2 = d2.sales.find((x) => x.id === sale.id) || sale; if (!inv.no) inv.no = `${INVOICE_PREFIX}-${d2.invoiceSeq = (d2.invoiceSeq || 1000) + 1}`;      // numbered only once the text really went out, and from the freshest data so two sends can never share a number
+    const d2 = loadDB(), s2 = d2.sales.find((x) => x.id === sale.id) || sale; if (!inv.no) inv.no = `${invoicePrefix()}-${d2.invoiceSeq = (d2.invoiceSeq || 1000) + 1}`;      // numbered only once the text really went out, and from the freshest data so two sends can never share a number
     s2.invoice = inv; s2.receiptSentAt = now; s2.receiptSentBy = who; logAudit(d2, req, s2, "Invoice sent to customer", "", inv.no); saveDB(d2);
     res.json({ ok: true, sentAt: now, link: url });
   } catch (e) { res.status(502).json({ error: "Couldn't reach GHL right now. The invoice was NOT sent." }); }
@@ -3540,7 +3540,7 @@ app.get("/api/manager/jobs", requireManager, (req, res) => {
   const cashBySale = {};
   db.cashEntries.forEach((e) => { if (e.autoFromJob && e.saleId) cashBySale[e.saleId] = (cashBySale[e.saleId] || 0) + e.amount; });
   res.json(jobs.map((s) => ({
-    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), reviewLink: REVIEW_LINK, paid: !!s.paid, receiptSentAt: s.receiptSentAt || null, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
+    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), reviewLink: reviewLink(), paid: !!s.paid, receiptSentAt: s.receiptSentAt || null, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
     cashPaidAmount: cashBySale[s.id] || 0, isReschedule: !!s.isReschedule, sameDayOut: sameDayOut(s), closedAtCheck: !!s.closedAtCheck,
     employeeIds: saleEmployeeIds(s), employeeNames: s.employeeNames || "Unassigned", baseService: s.baseService,
     managerHelperIds: s.managerHelperIds || [], managerHelperNames: s.managerHelperNames || "",
@@ -5218,12 +5218,15 @@ require("./recoveryapi")(app, { loadDB, saveDB, requireOwner, newId, hash, clean
 // account's data shape, piece by piece, before any import logic gets written.
 const GHL_API_TOKEN = process.env.GHL_API_TOKEN || "";
 const GHL_LOCATION_ID = process.env.GHL_LOCATION_ID || "";
-// This shop's Google review link (REVIEW_LINK, like https://g.page/r/xxxx/review). Empty = the review quick reply is hidden. The test site shows a clearly fake sample.
-const REVIEW_LINK = (process.env.REVIEW_LINK || (STAGING ? "https://g.page/r/SAMPLE-ONLY/review" : "")).trim();
-// Shop details printed on a receipt text. SHOP_ADDRESS and SHOP_PHONE are set per shop in Railway; the test site shows clearly fake samples.
-const SHOP_ADDRESS = (process.env.SHOP_ADDRESS || (STAGING ? "123 Sample St, Sampletown" : "")).trim(), SHOP_PHONE = (process.env.SHOP_PHONE || (STAGING ? "(555) 000-0000" : "")).trim();
+// Per-shop details, typed into the owner's "Shop details" screen (saved in this shop's own data, no Railway, no restart). Each falls back to the old Railway variable if the screen hasn't been filled in.
+// The test site shows clearly fake samples.
+const shopSet = () => loadDB().shopSettings || {};
+const pickSetting = (key, envName, sample) => { const v = String(shopSet()[key] == null ? "" : shopSet()[key]).trim(); return v || String(process.env[envName] || "").trim() || (STAGING ? sample : ""); };
+const reviewLink = () => pickSetting("reviewLink", "REVIEW_LINK", "https://g.page/r/SAMPLE-ONLY/review");
+const shopAddress = () => pickSetting("address", "SHOP_ADDRESS", "123 Sample St, Sampletown");
+const shopPhone = () => pickSetting("phone", "SHOP_PHONE", "(555) 000-0000");
 // ---- Invoices: after a job is paid, the manager sends the customer a link to a clean invoice page (with Save as PDF / Print). The page is a snapshot taken at send time. ----
-const INVOICE_PREFIX = (process.env.INVOICE_PREFIX || SHOP_LOCATION_LABEL.split(",")[0].split(/\s+/).map((w) => w[0] || "").join("")).toUpperCase().replace(/[^A-Z0-9]/g, "") || "INV";
+const invoicePrefix = () => (pickSetting("invoicePrefix", "INVOICE_PREFIX", "") || SHOP_LOCATION_LABEL.split(",")[0].split(/\s+/).map((w) => w[0] || "").join("")).toUpperCase().replace(/[^A-Z0-9]/g, "") || "INV";
 const invMoney = (n) => "$" + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // "KQ 2016 BMW M3 10yr coating 699$-100depo" -> "2016 BMW M3": the year and the words after it, up to the first service word, price, or symbol. The manager can fix it before sending.
 function vehicleFromTitle(car) {
@@ -5268,7 +5271,7 @@ app.get("/invoice/:token", (req, res) => {
   const t = String(req.params.token || ""); const sale = /^[a-f0-9]{24}$/.test(t) ? loadDB().sales.find((x) => x.invoice && x.invoice.token === t) : null;
   res.set("Cache-Control", "no-store"); res.set("X-Robots-Tag", "noindex");
   if (!sale) return res.status(404).type("html").send("<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><body style='font-family:sans-serif;padding:32px'><h2>Invoice not found</h2><p>This link isn't valid. Please contact SBN Auto Styling.</p>");
-  res.type("html").send(renderInvoiceHtml({ ...sale.invoice, shopLabel: SHOP_LOCATION_LABEL, address: SHOP_ADDRESS, phone: SHOP_PHONE, reviewLink: REVIEW_LINK }));
+  res.type("html").send(renderInvoiceHtml({ ...sale.invoice, shopLabel: SHOP_LOCATION_LABEL, address: shopAddress(), phone: shopPhone(), reviewLink: reviewLink() }));
 });
 const GHL_API_BASE = process.env.GHL_API_BASE || "https://services.leadconnectorhq.com";
 
@@ -5328,11 +5331,12 @@ function repairTzCloses() {
 // to that customer's opportunity, and again whenever that total changes (an upsell, a price fix), so it ends up as the full price the customer paid. GHL_VALUE_SYNC says what it may do: "off" (default, nothing), "log" (only records what it WOULD change, changes nothing) or "on".
 // It looks for jobs by itself every few minutes, so it never depends on which screen someone used to change a price. It will not guess: if it can't tell for sure which
 // opportunity belongs to the job, it skips it and says why.
-const valueMode = () => { const v = String(process.env.GHL_VALUE_SYNC || "off").toLowerCase(); return v === "on" || v === "log" ? v : "off"; };
+const valueMode = () => { const v = String(shopSet().valueSync || process.env.GHL_VALUE_SYNC || "off").toLowerCase(); return v === "on" || v === "log" ? v : "off"; };
 let valueBusy = false, valueBackoffUntil = 0;
 const VALUE_DAYS = 60, VALUE_PER_RUN = 15, VALUE_RETRY_MS = 6 * 3600000;
 // GHL_VALUE_FROM=2026-12-05 (optional): jobs whose appointment is before this day (Eastern) are never touched. Left empty, it looks 60 days back.
-const valueFromMs = () => { const v = String(process.env.GHL_VALUE_FROM || "").trim(); return /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(startOfDayEastern(v)) : 0; };
+const valueFromStr = () => String(shopSet().valueFrom || process.env.GHL_VALUE_FROM || "").trim();
+const valueFromMs = () => { const v = valueFromStr(); return /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(startOfDayEastern(v)) : 0; };
 function valueEligible(s, mateOk) {
   if (s.isRedo || redoFree(s) || s.status === "cancelled" || s.status === "no_show" || !s.contactId || String(s.contactId).startsWith("test-")) return false;
   const total = Math.round(saleTotal(s) * 100) / 100; if (!(total > 0)) return false;
@@ -5406,14 +5410,28 @@ async function runValueSync(force) {
   } catch (e) { console.error("GHL value sync failed:", e.message); }
   valueBusy = false; return out;
 }
+app.get("/api/owner/shop-settings", requireOwner, (req, res) => {
+  const set = shopSet(); res.json({ label: SHOP_LOCATION_LABEL, staging: STAGING, settings: { address: set.address || "", phone: set.phone || "", reviewLink: set.reviewLink || "", invoicePrefix: set.invoicePrefix || "", valueSync: set.valueSync || "", valueFrom: set.valueFrom || "" },
+    inUse: { address: shopAddress(), phone: shopPhone(), reviewLink: reviewLink(), invoicePrefix: invoicePrefix(), valueSync: valueMode(), valueFrom: valueFromStr() },
+    ghlConnected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), nextInvoice: `${invoicePrefix()}-${(loadDB().invoiceSeq || 1000) + 1}` });
+});
+app.put("/api/owner/shop-settings", requireOwner, (req, res) => {
+  const b = req.body || {}, clean = (v, n) => String(v == null ? "" : v).trim().slice(0, n), out = { address: clean(b.address, 160), phone: clean(b.phone, 40), reviewLink: clean(b.reviewLink, 300), invoicePrefix: clean(b.invoicePrefix, 6).toUpperCase().replace(/[^A-Z0-9]/g, ""), valueSync: clean(b.valueSync, 5).toLowerCase(), valueFrom: clean(b.valueFrom, 10) };
+  if (out.reviewLink && !/^https:\/\/[^\s]+$/i.test(out.reviewLink)) return res.status(400).json({ error: "The review link must start with https://" });
+  if (out.valueSync && !["off", "log", "on"].includes(out.valueSync)) return res.status(400).json({ error: "GHL values must be off, log only, or on." });
+  if (out.valueFrom && !(/^\d{4}-\d{2}-\d{2}$/.test(out.valueFrom) && !isNaN(Date.parse(out.valueFrom)))) return res.status(400).json({ error: "The start date must look like 2026-12-05." });
+  const db = loadDB(), before = db.shopSettings || {}; db.shopSettings = out;
+  const changed = Object.keys(out).filter((k) => String(before[k] || "") !== out[k]); if (changed.length) logAudit(db, req, { id: "", car: "Shop details" }, "Shop details changed", "", changed.join(", "));
+  saveDB(db); res.json({ ok: true });
+});
 app.get("/api/owner/ghl-value-log", requireOwner, (req, res) => {
   const db = loadDB(), mode = valueMode();
   const near = db.sales.filter((s) => { const t = Date.parse(s.date); return !s.isRedo && !redoFree(s) && s.status !== "cancelled" && s.status !== "no_show" && saleTotal(s) > 0 && !isNaN(t) && Math.abs(Date.now() - t) <= VALUE_DAYS * 86400000; });
   const noContact = near.filter((s) => !s.contactId);
-  res.json({ mode, from: String(process.env.GHL_VALUE_FROM || "").trim() || null, connected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), jobs: near.slice(0, 6).map((s) => ({ name: s.customerName || "", car: s.car || "", total: saleTotal(s), contact: s.contactId ? String(s.contactId).slice(0, 12) + (String(s.contactId).length > 12 ? "..." : "") : "(none)", eligible: valueEligible(s), waiting: mode === "off" ? false : valueEligible(s) && valueNeeds(s, mode, db), logged: s.ghlValueLogged === undefined ? null : s.ghlValueLogged, sent: s.ghlValueSent === undefined ? null : s.ghlValueSent, skipKey: s.ghlValueSkipKey || null })), counts: { priced: near.length, noContact: noContact.length, sample: noContact.slice(0, 3).map((s) => s.customerName || s.car || "") }, waiting: mode === "off" ? 0 : db.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db)).length, log: (db.ghlValueLog || []).slice(0, 100) });
+  res.json({ mode, from: valueFromStr() || null, connected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), jobs: near.slice(0, 6).map((s) => ({ name: s.customerName || "", car: s.car || "", total: saleTotal(s), contact: s.contactId ? String(s.contactId).slice(0, 12) + (String(s.contactId).length > 12 ? "..." : "") : "(none)", eligible: valueEligible(s), waiting: mode === "off" ? false : valueEligible(s) && valueNeeds(s, mode, db), logged: s.ghlValueLogged === undefined ? null : s.ghlValueLogged, sent: s.ghlValueSent === undefined ? null : s.ghlValueSent, skipKey: s.ghlValueSkipKey || null })), counts: { priced: near.length, noContact: noContact.length, sample: noContact.slice(0, 3).map((s) => s.customerName || s.car || "") }, waiting: mode === "off" ? 0 : db.sales.filter((s) => valueEligible(s) && valueNeeds(s, mode, db)).length, log: (db.ghlValueLog || []).slice(0, 100) });
 });
 app.post("/api/owner/ghl-value-run", requireOwner, async (req, res) => {
-  if (valueMode() === "off") return res.status(400).json({ error: "This is turned off. Set GHL_VALUE_SYNC to log or on first." });
+  if (valueMode() === "off") return res.status(400).json({ error: "This is turned off. Switch it to log or on in Shop details first." });
   Date.now() < valueBackoffUntil && (valueBackoffUntil = 0);
   if ((req.body || {}).reset) { const d = loadDB(); d.sales.forEach((x) => { delete x.ghlValueSent; delete x.ghlValueLogged; delete x.ghlValueSkipKey; delete x.ghlValueSkipAt; }); saveDB(d); }
   const r = await runValueSync(true); res.json({ ok: true, ...r });

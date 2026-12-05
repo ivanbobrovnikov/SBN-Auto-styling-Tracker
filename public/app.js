@@ -630,7 +630,7 @@ async function renderStatistics(content) {
 const TAB_ICONS = {
   "owner-summary": "📊", "owner-stats": "📈", "owner-payroll": "💵", "owner-sales": "🗓", "manager-jobs": "🚗",
   "owner-serviced": "✅", "owner-audit": "🕐", "owner-edit-history": "📝",
-  "owner-redos": "\u{1F501}", "owner-ghlvalues": "\u{1F4B2}", "owner-cleanup": "🧹", "owner-attendance": "✅", "owner-search": "🔍", "owner-team": "🧰",
+  "owner-redos": "\u{1F501}", "owner-ghlvalues": "\u{1F4B2}", "owner-shopsettings": "\u{1F3EA}", "owner-cleanup": "🧹", "owner-attendance": "✅", "owner-search": "🔍", "owner-team": "🧰",
   "owner-managers": "🧑‍💼", "owner-salesreps": "🤝", "owner-removed": "♻️", "owner-test": "🛠",
   "manager-performance": "📈", "manager-shop": "🏪", "sales-schedule": "📋", "sales-fullschedule": "🗓",
   "sales-performance": "📈", "schedule": "🗓", "performance": "📈",
@@ -658,7 +658,7 @@ function tabIcon(key) {
 function renderBottomNav() {
   let allTabs, primaryKeys;
   if (session.role === "owner") {
-    allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-ghlvalues", "GHL values"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
+    allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-ghlvalues", "GHL values"], ["owner-shopsettings", "Shop details"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
     primaryKeys = ["owner-summary", "manager-jobs", "owner-sales", "owner-payroll"];
   } else if (session.role === "manager") {
     allTabs = [["manager-jobs", "Job status"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["manager-cash", "Cash"], ["manager-performance", "My performance"], ["manager-shop", "Shop performance"]];
@@ -715,6 +715,7 @@ const MORE_GROUPS = [
   ["Money", ["owner-cash", "manager-cash", "owner-unpaid", "owner-stats", "owner-deadbookings"]],
   ["Jobs", ["owner-serviced", "owner-arrived", "owner-search", "owner-cleanup"]],
   ["Records", ["owner-audit", "owner-edit-history", "owner-attendance", "manager-shop", "owner-redos", "owner-ghlvalues"]],
+  ["Settings", ["owner-shopsettings"]],
   ["People", ["owner-team", "owner-managers", "owner-salesreps", "owner-removed"]],
   ["Tools", ["owner-test"]],
 ];
@@ -1106,6 +1107,7 @@ async function renderManagerTabContent(content) {
   if (currentTab === "owner-cleanup") return renderCleanup(content);
   if (currentTab === "owner-redos") return renderRedos(content);
   if (currentTab === "owner-ghlvalues") return renderGhlValues(content);
+  if (currentTab === "owner-shopsettings") return renderShopSettings(content);
   if (currentTab === "owner-deadbookings") return renderDeadBookings(content);
   if (currentTab === "owner-team") return session.role === "owner" ? renderOwnerTeam(content) : renderManagerRoster(content);
   if (currentTab === "manager-cash") return renderCashLog(content);
@@ -1177,6 +1179,7 @@ async function renderOwnerTabContent(content) {
   if (currentTab === "owner-cleanup") return renderCleanup(content);
   if (currentTab === "owner-redos") return renderRedos(content);
   if (currentTab === "owner-ghlvalues") return renderGhlValues(content);
+  if (currentTab === "owner-shopsettings") return renderShopSettings(content);
   if (currentTab === "owner-deadbookings") return renderDeadBookings(content);
   if (currentTab === "manager-jobs") return renderManagerJobs(content);
   if (currentTab === "owner-search") return renderSearch(content);
@@ -3587,6 +3590,36 @@ function redoFinder(redo, onLinked) {
 
 
 // Shows what the automatic GHL value update has done (or would do): owner only.
+// Shop details: the per-shop things that used to be Railway variables. Saves instantly, no restart.
+async function renderShopSettings(content) {
+  content.appendChild(el("h3", { style: "margin:0 0 6px", text: "Shop details" }));
+  content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px;line-height:1.45", text: "These print on this shop's invoices and control its GHL value updates. Change them any time; they save right away with no restart." }));
+  const out = el("div"); content.appendChild(out); out.appendChild(el("div", { class: "muted", text: "Loading..." }));
+  let d; try { d = await api("/api/owner/shop-settings"); } catch (e) { out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red)", text: e.message })); return; }
+  out.innerHTML = "";
+  const field = (label, key, ph, hint) => {
+    const input = el("input", { type: "text", value: d.settings[key] || "", placeholder: d.inUse[key] && !d.settings[key] ? d.inUse[key] : ph, "data-field": key, style: "width:100%;box-sizing:border-box;min-height:44px;font-size:16px;padding:8px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);margin:4px 0 2px" });
+    return { input, node: el("div", { style: "margin-bottom:12px" }, [el("div", { style: "font-size:13px;font-weight:600", text: label }), input, hint ? el("div", { class: "muted", style: "font-size:11.5px", text: hint }) : null]) };
+  };
+  const f = { address: field("Address on invoices", "address", "123 Main St, City, ST 00000"), phone: field("Phone on invoices", "phone", "(555) 555-5555"),
+    reviewLink: field("Google review link", "reviewLink", "https://g.page/r/.../review", "Shows as a button on invoices. Leave blank for none."),
+    invoicePrefix: field("Invoice letters", "invoicePrefix", d.nextInvoice.split("-")[0], `Next invoice number: ${d.nextInvoice}`), valueFrom: field("GHL values: only jobs on or after", "valueFrom", "2026-12-05", "Blank = the last 60 days. Date like 2026-12-05.") };
+  const card = el("div", { class: "card", style: "margin:0 0 12px" }); out.appendChild(card);
+  ["address", "phone", "reviewLink", "invoicePrefix"].forEach((k) => card.appendChild(f[k].node));
+  const mode = el("select", { "data-field": "valueSync", style: "width:100%;min-height:44px;font-size:16px;padding:8px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);margin:4px 0 2px" }, [
+    el("option", { value: "", text: `Use the Railway setting (currently ${d.inUse.valueSync.toUpperCase()})` }), el("option", { value: "off", text: "Off: do nothing" }), el("option", { value: "log", text: "Log only: show what it would change" }), el("option", { value: "on", text: "On: update GHL values" })]);
+  mode.value = d.settings.valueSync || "";
+  const card2 = el("div", { class: "card", style: "margin:0 0 12px" }, [el("div", { style: "font-size:13px;font-weight:600", text: "Update GHL opportunity values" }), mode, el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:12px", text: d.ghlConnected ? "GHL is connected for this shop." : "GHL isn't connected for this shop (token not set in Railway)." }), f.valueFrom.node]);
+  out.appendChild(card2);
+  const status = el("div", { style: "font-size:13px;min-height:18px;margin:6px 0" });
+  const save = el("button", { class: "jc-big pri", "data-act": "shop-settings-save", style: "width:100%", text: `Save for ${d.label}`, onclick: async () => {
+    save.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Saving...";
+    try { await api("/api/owner/shop-settings", { method: "PUT", body: JSON.stringify({ address: f.address.input.value, phone: f.phone.input.value, reviewLink: f.reviewLink.input.value, invoicePrefix: f.invoicePrefix.input.value, valueSync: mode.value, valueFrom: f.valueFrom.input.value }) }); status.style.color = "var(--green)"; status.textContent = "Saved. It's in use now."; }
+    catch (e) { status.style.color = "var(--red)"; status.textContent = e.message; }
+    save.disabled = false;
+  } });
+  out.appendChild(save); out.appendChild(status);
+}
 async function renderGhlValues(content) {
   content.appendChild(el("h3", { style: "margin:0 0 6px", text: "GHL values" }));
   content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px;line-height:1.45", text: "As soon as a job is booked with a price, its total (price plus upsells) is written to that customer's opportunity in GHL, and again whenever the total changes, so your ad numbers stay right. It only touches a job when it is sure which opportunity is the right one." }));
