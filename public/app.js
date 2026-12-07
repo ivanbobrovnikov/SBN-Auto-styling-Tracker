@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-07-samecar";
+const UI_BUILD = "2026-12-07-recheck";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -3725,6 +3725,7 @@ async function renderGhlValues(content) {
     d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px;margin-left:8px", "data-act": "value-reset", text: "Re-check everything", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST", body: JSON.stringify({ reset: true }) }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
     d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px", "data-act": "value-run", text: "Check now", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST" }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
   ]));
+  if (d.sweeping) out.appendChild(el("div", { "data-part": "value-sweeping", style: "margin-top:8px;font-size:13px;color:var(--warn)", text: "Re-checking every job in the background. This takes a few minutes: leave this screen and open it again to see the list fill in." }));
   out.appendChild(el("div", { "data-part": "value-from", class: "muted", style: "font-size:12.5px;margin-top:8px", text: d.from ? `Only jobs on or after ${d.from} are checked or changed.` : "No start date set: jobs from the last 60 days (and ahead) are checked. To limit it, set GHL_VALUE_FROM (like 2026-12-05) on this shop." }));
   if (d.counts) out.appendChild(el("div", { "data-part": "value-counts", style: `margin-top:10px;font-size:13px;color:${d.counts.noContact ? "var(--warn)" : "var(--sub)"}`, text: `${d.counts.priced} priced job${d.counts.priced === 1 ? "" : "s"} within 60 days of today. ${d.counts.noContact ? `${d.counts.noContact} of them have NO GHL contact saved on the job (${d.counts.sample.join(", ")}${d.counts.noContact > 3 ? ", ..." : ""}), so they can't be matched to an opportunity.` : "All of them have a GHL contact saved."}` }));
   (d.jobs || []).forEach((j) => out.appendChild(el("div", { "data-part": "value-job", class: "muted", style: "font-size:12px;margin-top:6px;overflow-wrap:anywhere", text: `${j.name} \u00B7 ${j.car.slice(0, 40)} \u00B7 total ${money(j.total)} \u00B7 contact ${j.contact} \u00B7 ${j.eligible ? "can be checked" : "NOT eligible"} \u00B7 ${j.waiting ? "waiting" : "not waiting"}${j.logged != null ? ` \u00B7 logged ${money(j.logged)}` : ""}${j.sent != null ? ` \u00B7 sent ${money(j.sent)}` : ""}${j.skipKey ? ` \u00B7 skipped at ${j.skipKey}` : ""}` })));
