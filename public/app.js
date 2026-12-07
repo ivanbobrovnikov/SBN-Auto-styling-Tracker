@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-07-recheckfrom";
+const UI_BUILD = "2026-12-07-speed";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -358,11 +358,11 @@ function liveBusy() {
   if (a && a !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
   return !!document.querySelector(".jc-chat, .inv-sheet, .more-sheet, [data-live-hold]");
 }
-function liveMarkDirty() { liveDirty = true; if (!liveTick) liveTick = setTimeout(liveRun, 1200); }
+function liveMarkDirty() { liveDirty = true; if (!liveTick) liveTick = setTimeout(liveRun, 1500 + Math.random() * 4000); }
 function liveRun() {
   liveTick = null;
   if (!liveDirty || !liveRefresh) { liveDirty = false; return; }
-  if (liveBusy() || Date.now() - liveLast < 3000) { liveTick = setTimeout(liveRun, 2500); return; }
+  if (liveBusy() || Date.now() - liveLast < 10000) { liveTick = setTimeout(liveRun, 3000 + Math.random() * 3000); return; }
   liveDirty = false; liveLast = Date.now();
   try { const r = liveRefresh(); if (r && r.catch) r.catch(() => {}); } catch (e) {}
 }
@@ -379,7 +379,7 @@ function stopLive() { if (liveSrc) { liveSrc.close(); liveSrc = null; } liveRev 
 ["pointerdown", "keydown", "input", "touchstart", "wheel"].forEach((ev) => document.addEventListener(ev, () => { liveTouch = Date.now(); }, { capture: true, passive: true }));
 document.addEventListener("visibilitychange", () => { if (!document.hidden && session && session.role) { if (!liveSrc) startLive(); liveMarkDirty(); } });
 // Safety net: if a network or proxy swallows the stream, a quiet check every 30 seconds still catches changes.
-setInterval(() => { if (!session || !session.role || document.hidden) return; fetch("/api/rev", { cache: "no-store", credentials: "same-origin" }).then((r) => r.ok ? r.json() : null).then((v) => { if (v && typeof v.rev === "number") liveSeen(v.rev); }).catch(() => {}); }, 30000);
+setInterval(() => { if (!session || !session.role || document.hidden) return; fetch("/api/rev", { cache: "no-store", credentials: "same-origin" }).then((r) => r.ok ? r.json() : null).then((v) => { if (v && typeof v.rev === "number" && v.live !== false) liveSeen(v.rev); }).catch(() => {}); }, 30000);
 
 function render() {
   liveRefresh = null;
@@ -3711,6 +3711,29 @@ async function renderShopSettings(content) {
     save.disabled = false;
   } });
   out.appendChild(save); out.appendChild(status);
+  out.appendChild(serverSpeedCard());
+}
+// Owner > Shop details > Server speed: what is slowing this shop down, in plain words, plus the switch for live screen updates.
+function serverSpeedCard() {
+  const body = el("div", { style: "font-size:12.5px;line-height:1.55;margin-top:8px;overflow-wrap:anywhere" });
+  const btn = el("button", { class: "ghost", "data-act": "speed-check", text: "Check speed now" });
+  const live = el("button", { class: "ghost", "data-act": "live-toggle", style: "margin-left:8px", text: "Live screens: ..." });
+  const show = (h) => {
+    live.textContent = h.live ? "Live screens: ON (tap to turn off)" : "Live screens: OFF (tap to turn on)"; live.dataset.on = h.live ? "1" : "0";
+    body.innerHTML = "";
+    const row = (t, warn) => body.appendChild(el("div", { style: warn ? "color:var(--warn)" : "color:var(--sub)", text: t }));
+    row(`Data file: ${h.dbMB} MB. Reading it takes ${h.loadMs} ms, and almost every tap or screen does that once or more. ${h.jobs} jobs, ${h.edits} edit-history lines.`, h.loadMs > 150);
+    row(`Last hour: ${h.requests} requests. Typical ${h.typicalMs} ms, slower ones ${h.slowMs} ms, worst ${h.worstMs} ms.`, h.slowMs > 1000);
+    row(h.sampleMinutes ? `Server froze for over a fifth of a second ${h.froze} times in the last ${h.sampleMinutes} min (worst ${h.frozeWorstMs} ms).` : "Not enough time yet to measure freezes. Check again in a few minutes.", h.froze > 10);
+    row(`Open screens right now: ${h.screens}. Value re-check running: ${h.sweeping || h.valueBusy ? "yes" : "no"}.`, h.sweeping || h.valueBusy);
+    if (h.heavy.length) { row("Where the server's time goes (last hour):"); h.heavy.forEach((x) => row(`  ${x.path}: ${x.calls} calls, ${x.totalSec} s total, worst ${x.maxMs} ms`)); }
+    if (h.slowest.length) { row("Slowest right now:"); h.slowest.forEach((x) => row(`  ${x.path}: ${x.ms} ms, ${x.minutesAgo} min ago`)); }
+  };
+  const check = async () => { btn.disabled = true; try { show(await api("/api/owner/server-health")); } catch (e) { body.textContent = e.message; } btn.disabled = false; };
+  btn.onclick = check;
+  live.onclick = async () => { live.disabled = true; try { await api("/api/owner/live-toggle", { method: "POST", body: JSON.stringify({ on: live.dataset.on !== "1" }) }); } catch (e) { body.textContent = e.message; } live.disabled = false; check(); };
+  setTimeout(check, 0);
+  return el("div", { class: "card", style: "margin:14px 0 0" }, [el("div", { style: "font-size:13px;font-weight:600", text: "Server speed" }), el("div", { class: "muted", style: "font-size:12px;margin:2px 0 8px", text: "If this shop feels slow, tap Check speed now and send me a screenshot. Turning live screens off stops screens from refreshing themselves, which is the first thing to try if it lags." }), btn, live, body]);
 }
 async function renderGhlValues(content) {
   content.appendChild(el("h3", { style: "margin:0 0 6px", text: "GHL values" }));
