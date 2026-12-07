@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-07-recheckfrom";
+const BUILD = "2026-12-07-speed";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -61,16 +61,16 @@ function refreshRolePeople(db) {
 }
 // Live updates: every open screen of this shop keeps one quiet connection to /api/live. When the saved data actually changes (anyone's tap, a new booking, a sync), the
 // server says so after a short pause and each screen re-reads itself. Nothing is sent but a counter; the screens fetch their own data as usual.
-let dataRev = 0, lastDbHash = "", liveTimer = null;
+let dataRev = 0, lastDbHash = "", liveTimer = null, liveOff = false;
 const liveClients = new Set();
 function noteDbChange(json, quiet) {
   const h = crypto.createHash("md5").update(json).digest("hex");
   if (h === lastDbHash) return;
   lastDbHash = h;
-  if (quiet) return;                                        // background bookkeeping (the GHL value sync) changes nothing a screen shows, so it doesn't wake every open screen
+  if (quiet || liveOff) return;                                        // background bookkeeping (the GHL value sync) changes nothing a screen shows, so it doesn't wake every open screen
   dataRev++;
   if (liveTimer) return;
-  liveTimer = setTimeout(() => { liveTimer = null; for (const r of liveClients) { try { r.write(`data: ${dataRev}\n\n`); } catch (e) {} } }, 700);
+  liveTimer = setTimeout(() => { liveTimer = null; for (const r of liveClients) { try { r.write(`data: ${dataRev}\n\n`); } catch (e) {} } }, 2000);
 }
 function saveDB(db, quiet) {
   const tmp = DB_PATH + ".tmp";
@@ -1023,6 +1023,18 @@ function resolveUpsellNames(upsells, db) {
 const app = express();
 app.disable("etag"); // this is what was actually causing 304 "not modified" responses on API calls
 app.use(express.json());
+try { liveOff = !!loadDB().liveOff; } catch (e) { /* first start: no data yet */ }
+
+// Speed check (Owner > Shop details > Server speed): how long each request takes, and how long the server was frozen by one slow job. Kept in memory only.
+const reqLog = [], lagLog = [];
+let lagLast = Date.now();
+setInterval(() => { const now = Date.now(), lag = Math.max(0, now - lagLast - 500); lagLast = now; lagLog.push([now, lag]); while (lagLog.length && now - lagLog[0][0] > 300000) lagLog.shift(); }, 500).unref();
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/") || req.path === "/api/live") return next();
+  const t0 = process.hrtime.bigint();
+  res.on("finish", () => { reqLog.push([Date.now(), req.method + " " + ((req.route && req.route.path) || req.path), Number(process.hrtime.bigint() - t0) / 1e6]); if (reqLog.length > 4000) reqLog.splice(0, reqLog.length - 3000); });
+  next();
+});
 app.use(express.urlencoded({ extended: true })); // some webhook senders (possibly GHL) post form-encoded, not JSON
 app.use(cookieParser());
 // Every /api response is dynamic data — never let the browser cache it. Without this,
@@ -1170,6 +1182,7 @@ function requireAnyStaff(req, res, next) {
 
 // Live updates (see saveDB). Staff only; the stream carries just a counter.
 app.get("/api/live", requireAnyStaff, (req, res) => {
+  if (liveOff) return res.status(204).end();
   res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
   res.flushHeaders();
   res.write(`retry: 5000\ndata: ${dataRev}\n\n`);
@@ -1177,7 +1190,27 @@ app.get("/api/live", requireAnyStaff, (req, res) => {
   const hb = setInterval(() => { try { res.write(": hb\n\n"); } catch (e) {} }, 20000);
   req.on("close", () => { clearInterval(hb); liveClients.delete(res); });
 });
-app.get("/api/rev", requireAnyStaff, (req, res) => res.json({ rev: dataRev }));
+app.get("/api/rev", requireAnyStaff, (req, res) => res.json({ rev: dataRev, live: !liveOff }));
+app.post("/api/owner/live-toggle", requireOwner, (req, res) => {
+  const db = loadDB(); db.liveOff = !((req.body || {}).on); liveOff = db.liveOff; saveDB(db, true);
+  if (liveOff) { for (const r of liveClients) { try { r.end(); } catch (e) {} } liveClients.clear(); }
+  res.json({ ok: true, live: !liveOff });
+});
+app.get("/api/owner/server-health", requireOwner, (req, res) => {
+  const now = Date.now(), hour = reqLog.filter((r) => now - r[0] <= 3600000), ms = hour.map((r) => r[2]).sort((a, b) => a - b), pct = (q) => (ms.length ? Math.round(ms[Math.min(ms.length - 1, Math.floor(ms.length * q))]) : 0);
+  let bytes = 0; try { bytes = fs.statSync(DB_PATH).size; } catch (e) {}
+  const t0 = Date.now(), db = loadDB(), loadMs = Date.now() - t0, by = {};
+  hour.forEach((r) => { const k = r[1]; by[k] = by[k] || { path: k, calls: 0, totalMs: 0, maxMs: 0 }; by[k].calls++; by[k].totalMs += r[2]; by[k].maxMs = Math.max(by[k].maxMs, r[2]); });
+  const lags = lagLog.map((x) => x[1]), froze = lags.filter((x) => x > 200);
+  res.json({
+    dbMB: Math.round(bytes / 1048576 * 10) / 10, loadMs, jobs: (db.sales || []).length, edits: (db.auditLog || []).length,
+    requests: hour.length, typicalMs: pct(0.5), slowMs: pct(0.95), worstMs: ms.length ? Math.round(ms[ms.length - 1]) : 0,
+    froze: froze.length, frozeWorstMs: lags.length ? Math.max(...lags) : 0, sampleMinutes: lagLog.length ? Math.round((now - lagLog[0][0]) / 60000) : 0,
+    screens: liveClients.size, live: !liveOff, sweeping: valueSweeping, valueBusy,
+    heavy: Object.values(by).sort((a, b) => b.totalMs - a.totalMs).slice(0, 6).map((x) => ({ path: x.path, calls: x.calls, totalSec: Math.round(x.totalMs / 100) / 10, maxMs: Math.round(x.maxMs) })),
+    slowest: hour.slice().sort((a, b) => b[2] - a[2]).slice(0, 5).map((r) => ({ path: r[1], ms: Math.round(r[2]), minutesAgo: Math.round((now - r[0]) / 60000) })),
+  });
+});
 
 // ---------- session / login ----------
 // Public and harmless - just lets the screen confirm it's on the same release as the server.
