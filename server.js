@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-07-live";
+const BUILD = "2026-12-07-samecar";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5407,11 +5407,15 @@ function valueEligible(s, mateOk) {
 // One customer bringing in several cars at once is ONE amount in GHL: the same contact's jobs whose appointments are within 7 days of each other are added together
 // (each car stays its own job in the tracker). A repeat visit months later is a separate amount, never lumped in.
 const VALUE_CLUSTER_MS = 30 * 86400000;
+const VALUE_SAME_CAR_MS = 120 * 86400000;   // the same car coming back to finish the job counts as one, even a few months apart
 const LEAD_GAP_MS = 3 * 86400000;   // opportunities made within 3 days of each other are ONE lead (GHL adding a second one when a booking comes in)
 function valueCluster(db, s) {
   const mates = db.sales.filter((x) => x.contactId === s.contactId && valueEligible(x, true)).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
   let group = [s], grew = true;
-  while (grew) { grew = false; mates.forEach((x) => { if (!group.includes(x) && group.some((g) => Math.abs(Date.parse(x.date) - Date.parse(g.date)) <= VALUE_CLUSTER_MS)) { group.push(x); grew = true; } }); }
+  // Jobs belong together when they are close in time, OR when it is the same vehicle (a second visit to finish the same car, like sides and rear first and the windshield later).
+  const veh = (x) => { const v = vehicleFromTitle(x.car).toLowerCase(); return /\b(19|20)\d\d\b/.test(v) ? v : ""; };
+  const linked = (x, g) => { const gap = Math.abs(Date.parse(x.date) - Date.parse(g.date)); return gap <= VALUE_CLUSTER_MS || (gap <= VALUE_SAME_CAR_MS && veh(x) && veh(x) === veh(g)); };
+  while (grew) { grew = false; mates.forEach((x) => { if (!group.includes(x) && group.some((g) => linked(x, g))) { group.push(x); grew = true; } }); }
   return group;
 }
 const valueSum = (group) => Math.round(group.reduce((t, x) => t + saleTotal(x), 0) * 100) / 100;
