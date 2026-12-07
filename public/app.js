@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-05-leads";
+const UI_BUILD = "2026-12-07-samecar";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -135,12 +135,17 @@ const UI_BUILD = "2026-12-05-leads";
   setInterval(check, 3 * 60 * 1000); document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); }); setTimeout(check, 20 * 1000);
 })();
 
+let liveInflight = 0;
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    credentials: "same-origin",
-    ...opts,
-  });
+  liveInflight++;
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      ...opts,
+    });
+  } finally { liveInflight--; }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) { const err = new Error(data.error || "Something went wrong."); err.data = data; err.status = res.status; throw err; }
   return data;
@@ -342,7 +347,43 @@ async function boot() {
   render();
 }
 
+// ---------------- Live updates ----------------
+// The server tells every open screen when the shop's data changed. The screen that is showing registers how to re-read itself (setLive); it only does so when nobody
+// is typing, no pop-up or chat is open and nothing is mid-save, so a refresh never eats someone's half-typed note.
+let liveRefresh = null, liveSrc = null, liveRev = null, liveDirty = false, liveLast = 0, liveTick = null, liveTouch = 0;
+function setLive(fn) { liveRefresh = fn; }
+function liveBusy() {
+  if (document.hidden || liveInflight > 0 || Date.now() - liveTouch < 2000) return true;
+  const a = document.activeElement;
+  if (a && a !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+  return !!document.querySelector(".jc-chat, .inv-sheet, .more-sheet, [data-live-hold]");
+}
+function liveMarkDirty() { liveDirty = true; if (!liveTick) liveTick = setTimeout(liveRun, 1200); }
+function liveRun() {
+  liveTick = null;
+  if (!liveDirty || !liveRefresh) { liveDirty = false; return; }
+  if (liveBusy() || Date.now() - liveLast < 3000) { liveTick = setTimeout(liveRun, 2500); return; }
+  liveDirty = false; liveLast = Date.now();
+  try { const r = liveRefresh(); if (r && r.catch) r.catch(() => {}); } catch (e) {}
+}
+function liveSeen(rev) { if (liveRev !== null && rev !== liveRev) liveMarkDirty(); liveRev = rev; }
+function startLive() {
+  if (liveSrc || typeof EventSource === "undefined") return;
+  try {
+    const src = new EventSource("/api/live"); liveSrc = src;
+    src.onmessage = (e) => liveSeen(Number(e.data));
+    src.onerror = () => { if (src.readyState === 2) { liveSrc = null; setTimeout(() => { if (session.role) startLive(); }, 15000); } };
+  } catch (e) { liveSrc = null; }
+}
+function stopLive() { if (liveSrc) { liveSrc.close(); liveSrc = null; } liveRev = null; liveRefresh = null; }
+["pointerdown", "keydown", "input", "touchstart", "wheel"].forEach((ev) => document.addEventListener(ev, () => { liveTouch = Date.now(); }, { capture: true, passive: true }));
+document.addEventListener("visibilitychange", () => { if (!document.hidden && session && session.role) { if (!liveSrc) startLive(); liveMarkDirty(); } });
+// Safety net: if a network or proxy swallows the stream, a quiet check every 30 seconds still catches changes.
+setInterval(() => { if (!session || !session.role || document.hidden) return; fetch("/api/rev", { cache: "no-store", credentials: "same-origin" }).then((r) => r.ok ? r.json() : null).then((v) => { if (v && typeof v.rev === "number") liveSeen(v.rev); }).catch(() => {}); }, 30000);
+
 function render() {
+  liveRefresh = null;
+  if (session.role) startLive(); else stopLive();
   if (session.role && !payScheduleCache && !payScheduleLoading) { payScheduleLoading = true; loadPayScheduleCache().finally(() => { payScheduleLoading = false; }); }      // still without the real schedule: try again in the background, so the next screen opened has it
   const app = document.getElementById("app");
   app.innerHTML = "";
@@ -831,6 +872,7 @@ async function renderSchedule(content) {
   content.appendChild(nav.el);
   content.appendChild(wrap);
   content.appendChild(emptyMsg);
+  setLive(() => load());
   await load();
 }
 
@@ -850,6 +892,7 @@ function isVideoFile(filename) {
 // leave you stuck on with no visible way back.
 function showImageModal(url, title) {
   const overlay = el("div", {
+    "data-live-hold": "1",
     style: "position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px",
     onclick: (e) => { if (e.target === overlay) document.body.removeChild(overlay); },
   }, [
@@ -2230,6 +2273,7 @@ async function renderUnpaidArrived(content) {
   content.appendChild(summary);
   content.appendChild(unpaidBody);
   content.appendChild(unmarkedBody);
+  setLive(async () => { await loadUnpaid(); if (unmarkedBody.style.display !== "none") await loadUnmarked(); });
   await loadUnpaid();
   await loadUnmarked();
 }
@@ -2759,6 +2803,7 @@ async function renderServicedCars(content) {
   }
   content.appendChild(picker.el);
   content.appendChild(body);
+  setLive(() => load());
   await load();
 }
 
@@ -2805,6 +2850,7 @@ async function renderCarsArrived(content) {
   }
   content.appendChild(picker.el);
   content.appendChild(body);
+  setLive(() => load());
   await load();
 }
 
@@ -2971,6 +3017,7 @@ async function renderOwnerSales(content) {
   content.appendChild(picker.el);
   content.appendChild(dayColsSetup.wrap);
   content.appendChild(body);
+  setLive(() => load());
   await load();
 }
 
@@ -3170,6 +3217,7 @@ async function renderSalesSchedule(content) {
   content.appendChild(nav.el);
   content.appendChild(wrap);
   content.appendChild(body);
+  setLive(() => load());
   await load();
 }
 
@@ -3214,6 +3262,7 @@ async function renderSalesFullSchedule(content) {
   content.appendChild(nav.el);
   content.appendChild(wrap);
   content.appendChild(emptyMsg);
+  setLive(() => load());
   await load();
 }
 
@@ -5361,6 +5410,7 @@ async function renderManagerJobs(content) {
   content.appendChild(addFormWrap);
   content.appendChild(el("div", { class: "jp-main" }, [leftEl, panelHost]));
   setView(view);
+  setLive(() => load());
   await load();
 }
 
