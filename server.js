@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-05-leads";
+const BUILD = "2026-12-07-live";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -59,11 +59,24 @@ let rolePeople = null;
 function refreshRolePeople(db) {
   rolePeople = { manager: new Set((db.managers || []).map((x) => x.id)), employee: new Set((db.employees || []).map((x) => x.id)), sales: new Set((db.salesReps || []).map((x) => x.id)) };
 }
+// Live updates: every open screen of this shop keeps one quiet connection to /api/live. When the saved data actually changes (anyone's tap, a new booking, a sync), the
+// server says so after a short pause and each screen re-reads itself. Nothing is sent but a counter; the screens fetch their own data as usual.
+let dataRev = 0, lastDbHash = "", liveTimer = null;
+const liveClients = new Set();
+function noteDbChange(json) {
+  const h = crypto.createHash("md5").update(json).digest("hex");
+  if (h === lastDbHash) return;
+  lastDbHash = h; dataRev++;
+  if (liveTimer) return;
+  liveTimer = setTimeout(() => { liveTimer = null; for (const r of liveClients) { try { r.write(`data: ${dataRev}\n\n`); } catch (e) {} } }, 700);
+}
 function saveDB(db) {
   const tmp = DB_PATH + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(db));                // compact (about a third smaller and faster to write), and written whole before it replaces the real file
+  const json = JSON.stringify(db);                          // compact (about a third smaller and faster to write), and written whole before it replaces the real file
+  fs.writeFileSync(tmp, json);
   fs.renameSync(tmp, DB_PATH);
   refreshRolePeople(db);
+  noteDbChange(json);
 }
 function hash(pin) {
   return crypto.createHash("sha256").update(String(pin)).digest("hex");
@@ -1152,6 +1165,17 @@ function requireAnyStaff(req, res, next) {
   if (["employee", "manager", "owner", "sales"].includes(req.auth.role)) return next();
   return res.status(401).json({ error: "Login required." });
 }
+
+// Live updates (see saveDB). Staff only; the stream carries just a counter.
+app.get("/api/live", requireAnyStaff, (req, res) => {
+  res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+  res.flushHeaders();
+  res.write(`retry: 5000\ndata: ${dataRev}\n\n`);
+  liveClients.add(res);
+  const hb = setInterval(() => { try { res.write(": hb\n\n"); } catch (e) {} }, 20000);
+  req.on("close", () => { clearInterval(hb); liveClients.delete(res); });
+});
+app.get("/api/rev", requireAnyStaff, (req, res) => res.json({ rev: dataRev }));
 
 // ---------- session / login ----------
 // Public and harmless - just lets the screen confirm it's on the same release as the server.
