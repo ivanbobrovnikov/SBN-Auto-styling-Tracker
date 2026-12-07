@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-07-recheck";
+const UI_BUILD = "2026-12-07-recheckfrom";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -3722,7 +3722,20 @@ async function renderGhlValues(content) {
   out.appendChild(el("div", { class: "card", style: `border-color:${d.mode === "on" ? "var(--green)" : d.mode === "log" ? "var(--warn)" : "var(--border)"}` }, [
     el("div", { style: "font-weight:700", text: modeText }),
     el("div", { class: "muted", style: "font-size:12.5px;margin-top:4px", text: !d.connected ? "GHL isn't connected on this shop, so there is nothing to do here." : d.mode === "off" ? "Turned on by the GHL_VALUE_SYNC setting for this shop (log or on)." : `${d.waiting} job${d.waiting === 1 ? "" : "s"} waiting to be checked. It checks by itself every 5 minutes.` }),
-    d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px;margin-left:8px", "data-act": "value-reset", text: "Re-check everything", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST", body: JSON.stringify({ reset: true }) }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
+    d.mode !== "off" ? (() => {
+      const inp = el("input", { type: "date", value: d.from || "", "data-field": "value-recheck-from", style: "max-width:190px;margin-right:8px" });
+      const btn = el("button", { class: "ghost", "data-act": "value-reset", text: "Re-check from this date", onclick: async (ev) => {
+        if (!inp.value) { inp.focus(); return; }
+        ev.target.disabled = true; ev.target.textContent = "Starting...";
+        try { await api("/api/owner/ghl-value-run", { method: "POST", body: JSON.stringify({ reset: true, from: inp.value }) }); } catch (e) { /* shown by the list */ }
+        content.innerHTML = ""; renderGhlValues(content);
+      } });
+      return el("div", { style: "margin-top:10px;padding-top:10px;border-top:1px solid var(--border)" }, [
+        el("div", { style: "font-size:13px;font-weight:600", text: "Re-check from a date" }),
+        el("div", { class: "muted", style: "font-size:12.5px;margin:2px 0 8px;line-height:1.4", text: "Looks again at every job booked on or after this date and fixes its GHL value. This date also becomes this shop's start date." }),
+        el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center" }, [inp, btn]),
+      ]);
+    })() : null,
     d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px", "data-act": "value-run", text: "Check now", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST" }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
   ]));
   if (d.sweeping) out.appendChild(el("div", { "data-part": "value-sweeping", style: "margin-top:8px;font-size:13px;color:var(--warn)", text: "Re-checking every job in the background. This takes a few minutes: leave this screen and open it again to see the list fill in." }));

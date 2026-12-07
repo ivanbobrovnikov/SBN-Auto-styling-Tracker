@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-07-recheck";
+const BUILD = "2026-12-07-recheckfrom";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -5515,7 +5515,15 @@ async function runValueSweep() {
 app.post("/api/owner/ghl-value-run", requireOwner, async (req, res) => {
   if (valueMode() === "off") return res.status(400).json({ error: "This is turned off. Switch it to log or on in Shop details first." });
   Date.now() < valueBackoffUntil && (valueBackoffUntil = 0);
-  if ((req.body || {}).reset) { const d = loadDB(); d.sales.forEach((x) => { delete x.ghlValueSent; delete x.ghlValueLogged; delete x.ghlValueSkipKey; delete x.ghlValueSkipAt; }); saveDB(d, true); runValueSweep(); return res.json({ ok: true, sweeping: true }); }
+  const body = req.body || {}, from = body.from ? String(body.from) : "";
+  if (from && !(/^\d{4}-\d{2}-\d{2}$/.test(from) && !isNaN(Date.parse(from)))) return res.status(400).json({ error: "The date must look like 2026-12-01." });
+  if (body.reset) {
+    // "Re-check from this date": the date also becomes this shop's start date, and only jobs on or after it are cleared and looked at again.
+    const d = loadDB(), cut = from ? Date.parse(startOfDayEastern(from)) : 0;
+    if (from) { d.shopSettings = { ...(d.shopSettings || {}), valueFrom: from }; logAudit(d, req, { id: "", car: "GHL values" }, "GHL values start date", "", from); }
+    let n = 0; d.sales.forEach((x) => { if (!cut || Date.parse(x.date) >= cut) { n++; delete x.ghlValueSent; delete x.ghlValueLogged; delete x.ghlValueSkipKey; delete x.ghlValueSkipAt; } });
+    saveDB(d); runValueSweep(); return res.json({ ok: true, sweeping: true, jobs: n });
+  }
   const r = await runValueSync(true); res.json({ ok: true, ...r });
 });
 
