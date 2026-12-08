@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-07-speed";
+const BUILD = "2026-12-08-invoicedetail";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -1872,12 +1872,12 @@ app.post("/api/manager/jobs/:id/invoice-send", requireManager, async (req, res) 
   const db = loadDB(), sale = db.sales.find((x) => x.id === req.params.id); if (!sale) return res.status(404).json({ error: "Job not found." });
   if (!sale.paid) return res.status(400).json({ error: "Mark the job Paid first, then send the invoice." });
   if (!STAGING && (!GHL_API_TOKEN || !sale.contactId)) return res.status(400).json({ error: "Texting isn't available for this job." });
-  const b = req.body || {}, vehicle = String(b.vehicle || "").trim().slice(0, 80), service = String(b.service || "").trim().slice(0, 80);
+  const b = req.body || {}, vehicle = String(b.vehicle || "").trim().slice(0, 80), service = String(b.service || "").trim().slice(0, 80), details = (Array.isArray(b.details) ? b.details : String(b.details || "").split("\n")).map((x) => String(x).trim().slice(0, 100)).filter(Boolean).slice(0, 8);
   if (!service) return res.status(400).json({ error: "Give the service a name." });
   const who = req.auth.role === "owner" ? "Owner" : ((db.managers.find((m) => m.id === req.auth.id) || {}).name || "Manager"), d = invoiceDraftFor(sale), now = new Date().toISOString();
   const prior = sale.invoice;
   const inv = { token: prior ? prior.token : crypto.randomBytes(12).toString("hex"), no: prior ? prior.no : null, createdAt: prior ? prior.createdAt : now,
-    customerName: sale.customerName || "", customerPhone: sale.customerPhone || "", serviceDate: sale.date, vehicle, service, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method, ...invoiceTax(d.total) };
+    customerName: sale.customerName || "", customerPhone: sale.customerPhone || "", serviceDate: sale.date, vehicle, service, details, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method, ...invoiceTax(invoiceTaxable(db, sale, d.total)) };
   const url = `${process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, "") : (String(req.get("x-forwarded-proto") || req.protocol).split(",")[0] + "://" + req.get("host"))}/invoice/${inv.token}`;
   const first = String(sale.customerName || "").trim().split(/\s+/)[0], text = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling! Here is your invoice: ${url}`;
   if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text: text + (buildInvoicePdf ? " [PDF attached]" : ""), at: now, status: "delivered", by: who }; t.push(m); inv.attached = !!buildInvoicePdf; sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url, attached: !!buildInvoicePdf }); }
@@ -5315,21 +5315,61 @@ const invMoney = (n) => "$" + (Math.round((Number(n) || 0) * 100) / 100).toLocal
 function vehicleFromTitle(car) {
   const words = String(car || "").replace(/\s+/g, " ").trim().split(" "), yi = words.findIndex((w) => /^(19|20)\d\d$/.test(w));
   if (yi < 0) return String(car || "").replace(/[$\d+-]+\w*/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
-  const stop = /^(\d+yr|\d+year|coating|ceramic|tint|ppf|wrap|\+|s|r|ws|f|front|rear|full|windshield|[\d$-].*|.*\$.*)$/i, out = [words[yi]];
+  const stop = /^(\d+yr|\d+year|coating|ceramic|tint|ppf|wrap|\+|&|s|r|ws|fws|f|front|rear|full|windshield|sides?|removal|reschedule|all|single|[\d$-].*|.*\$.*|s\s*[+&]\s*r.*|.*[+&]r?tint.*|all\s?a?round.*|.*(tint|windsh|nano|strip).*)$/i, out = [words[yi]];
   for (let i = yi + 1; i < words.length && out.length < 4; i++) { if (stop.test(words[i])) break; out.push(words[i]); }
+  if (out.length === 1 && yi > 0) { const before = words.slice(0, yi); if (before.length > 1 && before[0].length <= 3) before.shift(); return (out[0] + " " + before.slice(-3).join(" ")).trim(); }
   return out.join(" ");
 }
+// What was done, in plain words, worked out from the appointment title ("DG 2017 Jetta S+RTINT&Sunstrip 275-50depo"). Reps abbreviate and misspell, so words are matched loosely.
+// Only things it is sure about are listed; the manager can change or add lines before sending.
+function invoiceDetails(title, baseService) {
+  let t = String(title || "").toLowerCase().replace(/\{[^}]*\}/g, " ");
+  t = t.replace(/\$?\s*\d[\d,.]*\s*\$?\s*[-\u2013]\s*\$?\s*\d[\d,.]*\s*\$?\s*(depo\w*|deposit)?/g, " ").replace(/\$\s*\d[\d,.]*|\b\d[\d,.]*\s*\$/g, " ");
+  t = t.replace(/\s*([+&])\s*/g, " $1 ").replace(/\s+/g, " ").trim();
+  const flat = t.replace(/[^a-z0-9]/g, ""), has = (re) => re.test(t), out = [];
+  const windshield = /windsh|wndsh|windsheild|\bws\b/.test(t) || /windsh|wndsh/.test(flat);
+  const all = /all\s?a?r[ou]*nd|allaround|\bfull (car|tint)|all windows?/.test(t) || /allaroun|allarond|allaroud/.test(flat);
+  const sr = has(/\bs\s*[+&]\s*r(?!emov)|\bsides?\s*(\+|&|and|n)?\s*(rear|back)/);
+  const front2 = has(/front\s*(2|two)\b|\b(2|two)\s*front|front\s*windows?\b|front\s*(doors?|sides?)\b/);
+  const back3 = has(/\b(3|three)\s*(back|rear)\s*windows?/) || /3backwindows|threebackwindows/.test(flat);
+  const coating = /ceramic|coating|\bcoat\b/.test(t) && !/\btint\b|tint/.test(t.replace(/(sun|nano)/g, ""));
+  if (all) out.push("All windows, including the windshield");
+  else {
+    if (sr) out.push("Side windows and rear window");
+    if (front2) out.push("Front two side windows");
+    if (back3) out.push("Back three windows (rear sides and back glass)");
+    if (windshield && !coating) out.push("Windshield");
+  }
+  if (/nano/.test(t)) out.push("Nano ceramic film");
+  if (/sun\s*-?strip|visor/.test(t)) out.push("Sun strip across the top of the windshield");
+  if (/remov/.test(t)) out.push("Old tint removal");
+  if (coating) {
+    if (!/coat|ceramic/i.test(baseService || "")) out.push("Ceramic coating");
+    const yr = (t.match(/(\d+)\s*-?\s*y(?:ea)?r/) || [])[1]; if (yr) out.push(yr + "-year warranty coating");
+    if (/\brims?\b|wheels?/.test(t)) out.push("Wheels and rims coated");
+    if (windshield) out.push("Windshield coated");
+    if (/all\s*glass/.test(t)) out.push("All glass coated");
+  }
+  return out.slice(0, 6);
+}
 function invoiceTax(total) { const r = taxRate(); if (!r || !(total > 0)) return { taxRate: 0, tax: 0 }; const tax = Math.round((total - total / (1 + r / 100)) * 100) / 100; return { taxRate: r, tax }; }
+// Sales tax is only charged on what was paid by card. Cash pays no tax; a split payment is taxed on the card part only.
+function invoiceTaxable(db, sale, total) {
+  if (sale.paymentMethod === "cash") return 0;
+  if (sale.paymentMethod === "both") { const cash = (db.cashEntries || []).filter((e) => e.autoFromJob && e.saleId === sale.id).reduce((a, e) => a + (e.amount || 0), 0); return Math.max(0, total - cash); }
+  return total;
+}
 function invoiceDraftFor(sale) {
   const dep = depositOf(sale), how = sale.paymentMethod === "both" ? "Cash and card" : sale.paymentMethod === "cash" ? "Cash" : sale.paymentMethod === "card" ? "Card" : "";
-  return { vehicle: vehicleFromTitle(sale.car), service: String(sale.baseService || "").trim() || "Service", base: parseFloat(sale.basePrice) || 0,
+  return { vehicle: vehicleFromTitle(sale.car), details: invoiceDetails(sale.car, sale.baseService), service: String(sale.baseService || "").trim() || "Service", base: parseFloat(sale.basePrice) || 0,
     upsells: (sale.upsells || []).map((u) => ({ name: String(u.name || "Add-on").slice(0, 60), price: parseFloat(u.price) || 0 })), total: saleTotal(sale), deposit: dep, paidToday: balanceDueOf(sale), method: how };
 }
 const escHtml = (t) => String(t == null ? "" : t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const STAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><polygon fill="#f5b301" stroke="#d99a00" stroke-width="0.6" stroke-linejoin="round" points="12,1.8 14.9,8.6 22.2,9.2 16.6,14 18.4,21.2 12,17.3 5.6,21.2 7.4,14 1.8,9.2 9.1,8.6"/></svg>';
 function renderInvoiceHtml(inv) {
   const row = (n, p) => `<tr><td>${escHtml(n)}</td><td>${invMoney(p)}</td></tr>`;
-  const lines = row(inv.service, inv.base) + inv.upsells.map((u) => row(u.name, u.price)).join("");
+  const first = `<tr><td>${escHtml(inv.service)}${(inv.details || []).length ? `<div class="dt">${inv.details.map((x) => escHtml(x)).join("<br>")}</div>` : ""}</td><td>${invMoney(inv.base)}</td></tr>`;
+  const lines = first + inv.upsells.map((u) => row(u.name, u.price)).join("");
   const day = (iso) => { try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/New_York" }); } catch (e) { return ""; } };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Invoice ${escHtml(inv.no)} - SBN Auto Styling</title>
 <style>*{box-sizing:border-box}body{margin:0;background:#e9ecf1;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;color:#141a24}
@@ -5341,7 +5381,7 @@ table{width:100%;border-collapse:collapse;margin-top:6px;font-size:14px}th{text-
 .tot{margin-left:auto;width:290px;margin-top:14px;font-size:14px}.tot div{display:flex;justify-content:space-between;padding:5px 0;color:#3b4454}.tot .grand{font-weight:700;font-size:17px;color:#141a24;border-top:2px solid #141a24;margin-top:6px;padding-top:10px}
 .stamp{position:absolute;right:52px;top:150px;border:3px solid #16a34a;color:#16a34a;font-weight:800;letter-spacing:.14em;font-size:22px;padding:4px 14px;border-radius:6px;transform:rotate(-8deg);opacity:.85}
 .review{margin-top:22px;border:1px solid #dfe3ea;border-radius:14px;background:#f6f8fc;padding:20px 16px;text-align:center}.review svg{width:30px;height:30px;margin:0 2px}.review .rt{font-weight:700;margin-top:8px;font-size:15px;color:#141a24}.review .rs{font-size:13px;color:#5b6575;margin-top:2px}.review .btn{margin-top:14px}
-.foot{margin-top:30px;font-size:13px;color:#3b4454;line-height:1.55}.btn{display:inline-block;margin-top:12px;background:#1d4ed8;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}
+.dt{font-size:12.5px;color:#5b6575;margin-top:3px;line-height:1.5}.foot{margin-top:30px;font-size:13px;color:#3b4454;line-height:1.55}.btn{display:inline-block;margin-top:12px;background:#1d4ed8;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}
 .bar{max-width:720px;margin:16px auto 0;display:flex;justify-content:flex-end;gap:8px;padding:0 4px}.bar a.dl{background:#1d4ed8;color:#fff;font-size:13px;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:600}.bar button{background:#141a24;color:#fff;font-size:13px;padding:8px 14px;border-radius:8px;border:0;cursor:pointer}
 @media(max-width:560px){.page{padding:26px 20px;margin:10px}.top{flex-direction:column}.inv{text-align:left}.meta{gap:16px}.stamp{top:178px;right:20px;font-size:18px}.tot{width:100%}}
 @media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none}.bar,.btn{display:none}}</style></head><body>

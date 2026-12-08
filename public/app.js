@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-07-speed";
+const UI_BUILD = "2026-12-08-invoicedetail";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -4566,6 +4566,9 @@ async function showInvoicePopup(job, quiet) {
   body.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px", text: d.sentAt ? `${d.customerName} already got one${d.no ? " (" + d.no + ")" : ""}. Sending again texts the same link with the wording below.` : `${d.customerName || "The customer"} gets a text with the paid invoice as a PDF attachment and a link to it.` }));
   body.appendChild(el("label", { class: "muted", style: "font-size:12px", text: "Vehicle" })); body.appendChild(veh);
   body.appendChild(el("label", { class: "muted", style: "font-size:12px", text: "Service (first line of the invoice)" })); body.appendChild(svc);
+  const det = el("textarea", { rows: 4, "data-field": "invoice-details", placeholder: "One line each, for example: Side windows and rear window", style: "width:100%;box-sizing:border-box;font-size:15px;padding:8px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);margin:4px 0 10px;font-family:inherit" });
+  det.value = (d.details || []).join("\n");
+  body.appendChild(el("label", { class: "muted", style: "font-size:12px", text: "What was done (small lines under the service, from the title; fix anything misspelled)" })); body.appendChild(det);
   const m = (n) => "$" + Number(n).toFixed(2), lines = [[d.service, d.base], ...d.upsells.map((u) => [u.name, u.price])];
   body.appendChild(el("div", { style: "font-size:13.5px;border-top:1px solid var(--border);padding-top:8px" }, [
     ...lines.map(([n, p], i) => el("div", { style: "display:flex;justify-content:space-between;gap:10px;padding:3px 0" }, [el("span", { "data-part": i ? "" : "inv-service-line", text: i ? n : "Service" }), el("span", { text: m(p) })])),
@@ -4578,7 +4581,7 @@ async function showInvoicePopup(job, quiet) {
   send.onclick = async () => {
     send.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Sending...";
     try {
-      const r = await api(`/api/manager/jobs/${job.id}/invoice-send`, { method: "POST", body: JSON.stringify({ vehicle: veh.value, service: svc.value }) });
+      const r = await api(`/api/manager/jobs/${job.id}/invoice-send`, { method: "POST", body: JSON.stringify({ vehicle: veh.value, service: svc.value, details: det.value }) });
       job.receiptSentAt = r.sentAt || new Date().toISOString();
       document.querySelectorAll("[data-act=job-receipt]").forEach((b) => { b.textContent = `Invoice sent ${new Date(job.receiptSentAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} · send again`; b.style.borderColor = ""; b.style.color = ""; });
       status.style.color = r.attached ? "var(--green)" : "var(--warn)"; status.textContent = r.attached ? "Sent with the PDF attached." : "Sent with the link only. The PDF could not be attached."; setTimeout(() => overlay.remove(), r.attached ? 900 : 2500);

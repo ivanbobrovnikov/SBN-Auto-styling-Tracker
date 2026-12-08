@@ -36,9 +36,9 @@ function buildInvoicePdf(inv) {
   { const sx = R - 46, sy = y + 36, a = (-8 * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a); ops.push(`q ${f2(c)} ${f2(s)} ${f2(-s)} ${f2(c)} ${f2(sx)} ${f2(sy)} cm ${rgb(GREEN)} RG 2 w -40 -14 80 28 re S`); text("PAID", -26, -6, 17, { bold: true, color: GREEN }); ops.push("Q"); }
   // line items
   y -= 24; text("DESCRIPTION", M, y, 7, { color: LIGHT }); text("AMOUNT", R, y, 7, { color: LIGHT, align: "right" }); y -= 8; hline(y);
-  const items = [[inv.service, inv.base], ...(inv.upsells || [])].map((u) => (Array.isArray(u) ? u : [u.name, u.price]));
+  const items = [[inv.service, inv.base, inv.details || []], ...(inv.upsells || [])].map((u) => (Array.isArray(u) ? u : [u.name, u.price]));
   const shown = items.slice(0, 22), more = items.length - shown.length; if (more > 0) shown.push([`+ ${more} more item${more === 1 ? "" : "s"}`, null]);
-  shown.forEach(([name, price]) => { const ls = wrap(name, 10.5, R - M - 110, false); y -= 8; ls.forEach((l, i) => { y -= 13; text(l, M, y, 10.5); if (i === 0 && price != null) text(money(price), R, y, 10.5, { align: "right" }); }); y -= 6; hline(y, "#eef0f4"); });
+  shown.forEach(([name, price, det]) => { const ls = wrap(name, 10.5, R - M - 110, false); y -= 8; ls.forEach((l, i) => { y -= 13; text(l, M, y, 10.5); if (i === 0 && price != null) text(money(price), R, y, 10.5, { align: "right" }); }); (det || []).forEach((d) => wrap(d, 9, R - M - 110, false).forEach((l) => { y -= 12; text(l, M, y, 9, { color: "#5b6575" }); })); y -= 6; hline(y, "#eef0f4"); });
   // totals
   y -= 8; const tl = R - 210; const trow = (l, v, o = {}) => { y -= o.gap || 16; text(l, tl, y, o.size || 10, { color: o.color || "#3b4454", bold: o.bold }); text(v, R, y, o.size || 10, { align: "right", bold: o.bold, color: o.color || "#3b4454" }); };
   if (inv.tax > 0) { trow("Price before tax", money(inv.total - inv.tax)); trow(`Sales tax (${inv.taxRate}%)`, money(inv.tax)); trow("Total", money(inv.total)); } else if (inv.deposit > 0) trow("Subtotal", money(inv.total));
