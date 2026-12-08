@@ -3735,7 +3735,7 @@ function serverSpeedCard() {
   setTimeout(check, 0);
   return el("div", { class: "card", style: "margin:14px 0 0" }, [el("div", { style: "font-size:13px;font-weight:600", text: "Server speed" }), el("div", { class: "muted", style: "font-size:12px;margin:2px 0 8px", text: "If this shop feels slow, tap Check speed now and send me a screenshot. Turning live screens off stops screens from refreshing themselves, which is the first thing to try if it lags." }), btn, live, body]);
 }
-async function renderGhlValues(content) {
+async function renderGhlValuesList(content) {
   content.appendChild(el("h3", { style: "margin:0 0 6px", text: "GHL values" }));
   content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px;line-height:1.45", text: "As soon as a job is booked with a price, its total (price plus upsells) is written to that customer's opportunity in GHL, and again whenever the total changes, so your ad numbers stay right. It only touches a job when it is sure which opportunity is the right one." }));
   const out = el("div"); content.appendChild(out); out.appendChild(el("div", { class: "muted", text: "Loading..." }));
@@ -3751,7 +3751,7 @@ async function renderGhlValues(content) {
         if (!inp.value) { inp.focus(); return; }
         ev.target.disabled = true; ev.target.textContent = "Starting...";
         try { await api("/api/owner/ghl-value-run", { method: "POST", body: JSON.stringify({ reset: true, from: inp.value }) }); } catch (e) { /* shown by the list */ }
-        content.innerHTML = ""; renderGhlValues(content);
+        content.innerHTML = ""; renderGhlValuesList(content);
       } });
       return el("div", { style: "margin-top:10px;padding-top:10px;border-top:1px solid var(--border)" }, [
         el("div", { style: "font-size:13px;font-weight:600", text: "Re-check from a date" }),
@@ -3759,7 +3759,7 @@ async function renderGhlValues(content) {
         el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center" }, [inp, btn]),
       ]);
     })() : null,
-    d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px", "data-act": "value-run", text: "Check now", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST" }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValues(content); } }) : null,
+    d.mode !== "off" ? el("button", { class: "ghost", style: "margin-top:8px", "data-act": "value-run", text: "Check now", onclick: async (ev) => { ev.target.disabled = true; ev.target.textContent = "Checking..."; try { await api("/api/owner/ghl-value-run", { method: "POST" }); } catch (e) { /* shown by the list */ } content.innerHTML = ""; renderGhlValuesList(content); } }) : null,
   ]));
   if (d.sweeping) out.appendChild(el("div", { "data-part": "value-sweeping", style: "margin-top:8px;font-size:13px;color:var(--warn)", text: "Re-checking every job in the background. This takes a few minutes: leave this screen and open it again to see the list fill in." }));
   out.appendChild(el("div", { "data-part": "value-from", class: "muted", style: "font-size:12.5px;margin-top:8px", text: d.from ? `Only jobs on or after ${d.from} are checked or changed.` : "No start date set: jobs from the last 60 days (and ahead) are checked. To limit it, set GHL_VALUE_FROM (like 2026-12-05) on this shop." }));
@@ -3777,6 +3777,85 @@ async function renderGhlValues(content) {
       el("div", { class: "muted", style: "font-size:11px;margin-top:2px", text: formatDateTime(e.at) }),
     ]));
   });
+}
+
+// ---- GHL values screen: two tabs. "Values" is the original screen; "Duplicates" lists customers with more than one opportunity or appointment that looks like the same thing, downloads the lists, and holds the prompt for GHL's AI.
+let ghlValuesTab = "values";
+const GHL_CLEANUP_PROMPT = `You are cleaning up duplicate records in this HighLevel sub-account. I am attaching a CSV exported from our tracker. Every row is one record (an opportunity, an appointment, or a tracker job). Work ONLY from that file and follow every rule below.
+
+SAFETY RULES
+1. Only touch records whose record_id appears in the file. Never edit, merge or delete contacts, conversations, workflows, pipelines, stages or calendars. Never create anything new.
+2. Only act on rows where group_verdict = SAFE. Skip every group marked REVIEW and every row with recommended_action = REVIEW. List them for me at the end instead.
+3. Rows marked KEEP must not be changed in any way.
+4. Rows with kind "tracker job" are information only. Do nothing with them.
+5. Before changing a record, check in HighLevel that it still matches the file (same record_id, same contact, same status, same value). If anything is different, skip it and tell me why.
+6. OPPORTUNITIES marked DELETE: do not delete them in the first pass. Set their status to Abandoned and leave everything else on them alone. I will tell you separately when to delete the abandoned ones.
+7. APPOINTMENTS marked CANCEL: set the status to Cancelled. Do not delete them. Do not send any message to the customer. If cancelling would send the customer a notification or text, stop and ask me first.
+8. Work in batches of 10 groups. Before each batch, show me a table (group, record_id, customer, action, reason) and wait for me to reply "go". After each batch, tell me what changed and what you skipped.
+9. If you hit an error or anything unexpected, stop and tell me. Do not guess.
+10. When you finish, give me a final log table: record_id, what you did, and the time.`;
+async function renderGhlValues(content) {
+  const tabs = el("div", { style: "display:flex;gap:8px;margin-bottom:14px" }), body = el("div");
+  [["values", "Values"], ["dupes", "Duplicates"]].forEach(([id, label]) => tabs.appendChild(el("button", { class: "ghost", "data-act": "ghl-tab-" + id, style: ghlValuesTab === id ? "border-color:var(--acc);background:var(--cyanDim);font-weight:600" : "", text: label, onclick: () => { ghlValuesTab = id; content.innerHTML = ""; renderGhlValues(content); } })));
+  content.appendChild(tabs); content.appendChild(body);
+  return ghlValuesTab === "dupes" ? renderGhlDuplicates(body) : renderGhlValuesList(body);
+}
+async function renderGhlDuplicates(content) {
+  const box = el("div"); content.appendChild(box); let timer = null;
+  const fmt = (iso) => (iso ? new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+  const when = (iso) => fmt(iso) || "no date";
+  async function draw() {
+    let d; try { d = await api("/api/owner/ghl-duplicates"); } catch (e) { box.innerHTML = ""; box.appendChild(el("div", { style: "color:var(--red)", text: e.message })); return; }
+    if (!document.body.contains(box)) { clearTimeout(timer); return; }
+    box.innerHTML = "";
+    box.appendChild(el("h3", { style: "margin:0 0 6px", text: "Duplicates" }));
+    box.appendChild(el("div", { class: "muted", style: "font-size:13px;line-height:1.45;margin-bottom:12px", text: "Finds customers who have more than one opportunity (made within 3 days of each other, same pipeline) or more than one appointment at the same time. It only reads GHL and changes nothing. Each group says which one to keep, and whether removing the rest is SAFE or needs a REVIEW first." }));
+    if (!d.configured) { box.appendChild(el("div", { class: "muted", text: "GHL isn't connected on this shop." })); return; }
+    box.appendChild(el("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px" }, [
+      el("button", { class: "ghost", "data-act": "dupes-scan", ...(d.running ? { disabled: "disabled" } : {}), text: d.running ? "Scanning..." : (d.result ? "Scan again" : "Scan GHL for duplicates"), onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Starting..."; try { await api("/api/owner/ghl-duplicates/scan", { method: "POST", body: "{}" }); } catch (x) { /* shown below */ } draw(); } }),
+      el("span", { class: "muted", style: "font-size:12.5px", "data-part": "dupes-status", text: d.running ? (d.progress || "Working...") + " This takes a minute or two. You can leave this screen." : d.finishedAt ? `Last scan ${when(d.finishedAt)}` : "Not scanned yet." })]));
+    if (d.running) { clearTimeout(timer); timer = setTimeout(draw, 3000); }
+    const r = d.result; if (!r) return;
+    if (r.error) box.appendChild(el("div", { style: "color:var(--red);font-size:13px;margin-bottom:8px", text: r.error }));
+    if (r.problems && r.problems.length) box.appendChild(el("div", { style: "color:var(--warn);font-size:12.5px;margin-bottom:8px", text: "Part of GHL couldn't be read, so these lists may be incomplete: " + r.problems.join(" ") }));
+    if (!r.opportunities) return;
+    const tile = (n, label, sub) => el("div", { style: "flex:1;min-width:150px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg)" }, [el("div", { style: "font-size:32px;font-weight:800;line-height:1", text: String(n) }), el("div", { style: "font-size:13px;font-weight:600;margin-top:4px", text: label }), el("div", { class: "muted", style: "font-size:11.5px;margin-top:2px", text: sub })]);
+    const sub = (o) => `${o.extraRecords} extra record${o.extraRecords === 1 ? "" : "s"}: ${o.safeGroups} safe, ${o.reviewGroups} to review`;
+    box.appendChild(el("div", { "data-part": "dupes-tiles", style: "display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px" }, [
+      tile(r.opportunities.customers, "Customers with duplicate opportunities", sub(r.opportunities)),
+      tile(r.appointments.customers, "Customers with duplicate appointments", sub(r.appointments)),
+      tile(r.tracker.customers, "Duplicate jobs in the tracker", sub(r.tracker))]));
+    box.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-bottom:12px", text: `Looked at ${r.scanned.opportunities} opportunities, ${r.scanned.appointments} appointments and ${r.scanned.trackerJobs} tracker jobs.${r.repeatCustomers ? ` ${r.repeatCustomers} repeat customer${r.repeatCustomers === 1 ? " has" : "s have"} opportunities from different visits: those are not counted as duplicates.` : ""}` }));
+    // downloads
+    const dl = (kind, label) => el("a", { class: "ghost", "data-act": "dupes-download-" + kind, href: `/api/owner/ghl-duplicates.csv?kind=${kind}`, download: "", style: "display:inline-block;text-decoration:none;padding:8px 12px;border:1px solid var(--border);border-radius:10px;color:var(--text);font-size:13px", text: label });
+    box.appendChild(el("div", { style: "font-size:13px;font-weight:600;margin:4px 0 6px", text: "Download the lists" }));
+    box.appendChild(el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px" }, [dl("opportunities", "Opportunities (CSV)"), dl("appointments", "Appointments (CSV)"), dl("all", "Everything (CSV)")]));
+    // the prompt for GHL's AI
+    const pbox = el("textarea", { readonly: "readonly", rows: 12, "data-part": "dupes-prompt", style: "display:none;width:100%;box-sizing:border-box;font-size:12.5px;line-height:1.45;padding:10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);font-family:inherit;margin-top:8px" }); pbox.value = GHL_CLEANUP_PROMPT;
+    const copyBtn = el("button", { class: "ghost", "data-act": "dupes-copy-prompt", text: "Copy the prompt for GHL's AI", onclick: async () => { pbox.style.display = "block"; try { await navigator.clipboard.writeText(GHL_CLEANUP_PROMPT); copyBtn.textContent = "Copied ✓ (paste it into GHL's AI with the CSV attached)"; } catch (e) { pbox.select(); copyBtn.textContent = "Select all and copy"; } } });
+    box.appendChild(el("div", { style: "font-size:13px;font-weight:600;margin:4px 0 6px", text: "Clean it up with GHL's AI" }));
+    box.appendChild(el("div", { class: "muted", style: "font-size:12.5px;line-height:1.4;margin-bottom:8px", text: "Attach the CSV, paste the prompt. The prompt only lets it touch SAFE groups, marks extra opportunities Abandoned instead of deleting, cancels extra appointments instead of deleting, and waits for your \"go\" every 10 groups." }));
+    box.appendChild(copyBtn); box.appendChild(pbox);
+    // the lists
+    const section = (title, o, kind) => {
+      const wrap = el("div", { style: "margin-top:18px" }); wrap.appendChild(el("div", { style: "font-size:14px;font-weight:700;margin-bottom:4px", text: `${title} (${o.groups} group${o.groups === 1 ? "" : "s"})` }));
+      if (!o.groups) { wrap.appendChild(el("div", { style: "color:var(--green);font-size:13px", text: "✓ None found." })); return wrap; }
+      const chip = (a) => el("span", { style: `font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;border:1px solid ${a === "KEEP" ? "var(--green)" : a === "REVIEW" ? "var(--warn)" : "var(--red)"};color:${a === "KEEP" ? "var(--green)" : a === "REVIEW" ? "var(--warn)" : "var(--red)"}`, text: a });
+      let shown = 25; const listEl = el("div");
+      const sorted = o.list.slice().sort((a, b) => (a.verdict === b.verdict ? 0 : a.verdict === "REVIEW" ? -1 : 1));
+      const paint = () => { listEl.innerHTML = ""; sorted.slice(0, shown).forEach((g) => {
+        listEl.appendChild(el("div", { "data-part": "dupe-group", "data-verdict": g.verdict, style: "padding:10px 0;border-top:1px solid var(--border)" }, [
+          el("div", { style: "display:flex;justify-content:space-between;gap:8px;align-items:baseline" }, [el("div", { style: "font-size:13.5px;font-weight:600", text: [g.customer || "(no name)", g.phone].filter(Boolean).join(" · ") }), el("span", { style: `font-size:11px;font-weight:700;color:${g.verdict === "SAFE" ? "var(--green)" : "var(--warn)"}`, text: g.verdict === "SAFE" ? "SAFE TO CLEAN" : "NEEDS A LOOK" })]),
+          ...g.rows.map((x) => el("div", { style: "display:flex;gap:8px;align-items:flex-start;margin-top:5px" }, [chip(x.action), el("div", { style: "min-width:0;font-size:12.5px" }, [el("div", { style: "overflow-wrap:anywhere", text: (x.name || "(no name)").slice(0, 80) + (x.value != null && kind === "opportunities" ? ` · $${x.value}` : "") }), el("div", { class: "muted", style: "font-size:11.5px", text: [kind === "opportunities" ? [x.pipeline, x.stage, x.status].filter(Boolean).join(" / ") : kind === "appointments" ? [when(x.start), x.status].filter(Boolean).join(" · ") : [when(x.start), x.status].join(" · "), x.reason].filter(Boolean).join(" — ") })])])),
+          g.link ? el("a", { href: g.link, target: "_blank", rel: "noopener", style: "font-size:11.5px;color:var(--cyan);display:inline-block;margin-top:4px", text: "Open the customer in GHL" }) : null]));
+      }); if (sorted.length > shown) listEl.appendChild(el("button", { class: "ghost", style: "margin-top:8px", text: `Show more (${sorted.length - shown} left; the CSV has all of them)`, onclick: () => { shown += 50; paint(); } })); };
+      paint(); wrap.appendChild(listEl); return wrap;
+    };
+    box.appendChild(section("Duplicate opportunities", r.opportunities, "opportunities"));
+    box.appendChild(section("Duplicate appointments", r.appointments, "appointments"));
+    box.appendChild(section("Duplicate jobs in the tracker", r.tracker, "tracker"));
+  }
+  await draw();
 }
 
 async function renderRedos(content) {

@@ -5572,6 +5572,105 @@ app.put("/api/owner/shop-settings", requireOwner, (req, res) => {
   const changed = Object.keys(out).filter((k) => String(before[k] || "") !== out[k]); if (changed.length) logAudit(db, req, { id: "", car: "Shop details" }, "Shop details changed", "", changed.join(", "));
   saveDB(db); res.json({ ok: true });
 });
+// ---------- Duplicate report: every customer who has more than one opportunity or appointment that looks like the same thing ----------
+// It only READS GHL. Each group says which record to KEEP and what to do with the rest, and whether that is SAFE to do without a person looking or needs a REVIEW first.
+// The same lists download as CSV files so they can be handed to GHL's own AI for the clean-up.
+let dupScan = { running: false, progress: "", startedAt: null, finishedAt: null, result: null };
+async function runDupScan() {
+  if (dupScan.running || !ghlConfigured()) return;
+  dupScan = { running: true, progress: "Reading GHL's pipelines...", startedAt: new Date().toISOString(), finishedAt: null, result: dupScan.result };
+  const problems = [], sleep = (ms) => new Promise((r) => setTimeout(r, ms)), enc = encodeURIComponent, DAY = 86400000, now = Date.now();
+  try {
+    const pipes = {}, stages = {};
+    try { const r = await ghlValueCall("GET", `/opportunities/pipelines?locationId=${enc(GHL_LOCATION_ID)}`); ((r.data && r.data.pipelines) || []).forEach((p) => { pipes[p.id] = p.name; (p.stages || []).forEach((st) => { stages[st.id] = st.name; }); }); } catch (e) { /* names are a nicety */ }
+    // 1) every opportunity in the location
+    const opps = [], seenOpp = new Set(); let after = null;
+    for (let page = 1; page <= 200; page++) {
+      dupScan.progress = `Reading opportunities (${opps.length} so far)...`;
+      const q = `/opportunities/search?location_id=${enc(GHL_LOCATION_ID)}&status=all&limit=100` + (after ? `&startAfter=${enc(after.startAfter)}&startAfterId=${enc(after.startAfterId)}` : `&page=${page}`);
+      let r; try { r = await ghlValueCall("GET", q); } catch (e) { problems.push("Couldn't reach GHL while reading opportunities."); break; }
+      if (!r.ok) { problems.push(`GHL said ${r.status} while reading opportunities.`); break; }
+      const list = (r.data && r.data.opportunities) || []; let fresh = 0;
+      list.forEach((o) => { if (o.id && !seenOpp.has(o.id)) { seenOpp.add(o.id); opps.push(o); fresh++; } });
+      const m = r.data && r.data.meta; after = m && m.startAfterId && m.startAfter != null ? { startAfter: m.startAfter, startAfterId: m.startAfterId } : null;
+      if (!fresh || list.length < 100) break;
+      await sleep(250);
+    }
+    const db = loadDB(), linked = new Set(), nameOf = {}, phoneOf = {};
+    db.sales.forEach((x) => { [x.ghlOpportunityId, x.ghlAppointmentId].filter(Boolean).forEach((i) => linked.add(String(i).split("~")[0])); if (x.contactId) { if (x.customerName && !nameOf[x.contactId]) nameOf[x.contactId] = x.customerName; if (x.customerPhone && !phoneOf[x.contactId]) phoneOf[x.contactId] = x.customerPhone; } });
+    const cOf = (o) => o.contactId || (o.contact && o.contact.id) || "";
+    opps.forEach((o) => { const c = cOf(o); if (c && o.contact) { if (o.contact.name && !nameOf[c]) nameOf[c] = o.contact.name; if (o.contact.phone && !phoneOf[c]) phoneOf[c] = o.contact.phone; } });
+    const cTime = (o) => { const t = Date.parse(o.createdAt || o.dateAdded || ""); return isNaN(t) ? 0 : t; }, val = (o) => Number(o.monetaryValue) || 0, isOpen = (o) => !o.status || String(o.status).toLowerCase() === "open";
+    const link = (c) => c ? `https://app.gohighlevel.com/v2/location/${enc(GHL_LOCATION_ID)}/contacts/detail/${enc(c)}` : "";
+    // opportunities: the same customer, in the same pipeline, made within 3 days of each other
+    const oppGroups = [], byKey = new Map();
+    opps.forEach((o) => { const c = cOf(o); if (!c) return; const k = c + "|" + (o.pipelineId || ""); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(o); });
+    let repeatCustomers = 0;
+    byKey.forEach((list, k) => {
+      if (list.length < 2) return; list.sort((a, b) => cTime(a) - cTime(b));
+      const clusters = []; list.forEach((o) => { const last = clusters[clusters.length - 1]; if (last && cTime(o) - cTime(last[last.length - 1]) <= LEAD_GAP_MS) last.push(o); else clusters.push([o]); });
+      if (clusters.length > 1) repeatCustomers++;
+      clusters.filter((c) => c.length > 1).forEach((cl) => {
+        const won = (o) => String(o.status || "").toLowerCase() === "won" ? 1 : 0, keep = cl.slice().sort((a, b) => won(b) - won(a) || cTime(a) - cTime(b) || (b.source ? 1 : 0) - (a.source ? 1 : 0) || val(b) - val(a))[0], c = cOf(keep);       // the OLDEST is kept (the ad's: it is the one the tracker puts the value on), unless one was won
+        const rows = cl.map((o) => {
+          const base = { id: o.id, name: o.name || "", value: val(o), status: String(o.status || "open"), pipeline: pipes[o.pipelineId] || o.pipelineId || "", stage: stages[o.pipelineStageId] || "", created: o.createdAt || "", source: o.source || "" };
+          if (o === keep) return { ...base, action: "KEEP", reason: won(o) ? "The one to keep: it is the won one" : "The one to keep: the oldest (the ad's own opportunity)" };
+          const same = val(o) === val(keep), safe = isOpen(o) && (val(o) === 0 || same);
+          return { ...base, action: safe ? "DELETE" : "REVIEW", reason: safe ? (val(o) === 0 ? "Extra copy with no value, made within 3 days of the one to keep" : "Extra copy with the same value, made within 3 days of the one to keep") : (!isOpen(o) ? `This one is ${base.status}, so look at it first` : val(o) > val(keep) ? "This newer copy holds a higher value than the oldest one, so look at it first (the value may need moving)" : "This one has a different value than the one to keep, so look at it first") };
+        });
+        oppGroups.push({ contactId: c, customer: nameOf[c] || "", phone: phoneOf[c] || "", link: link(c), verdict: rows.every((r) => r.action !== "REVIEW") ? "SAFE" : "REVIEW", rows });
+      });
+    });
+    // 2) appointments on every calendar, two weeks back to two months ahead
+    dupScan.progress = "Reading appointments...";
+    const cals = new Set([...redoCalendarSet(db), ...String(process.env.GHL_SWEEP_CALENDARS || "").split(",").map((x) => x.trim()).filter(Boolean)]);
+    db.sales.forEach((x) => { if (x.calendarId && Date.parse(x.date) > now - 120 * DAY) cals.add(String(x.calendarId)); });
+    const evs = [], seenEv = new Set(), from = now - 14 * DAY, to = now + 60 * DAY, headers = { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-04-15", Accept: "application/json" };
+    for (const calId of cals) for (let t = from; t < to; t += 28 * DAY) {
+      try { const r = await fetch(`${GHL_API_BASE}/calendars/events?locationId=${enc(GHL_LOCATION_ID)}&calendarId=${enc(calId)}&startTime=${t}&endTime=${Math.min(t + 28 * DAY, to)}`, { headers, signal: AbortSignal.timeout(20000) }); const b = await r.json().catch(() => null); if (!r.ok || !b) { problems.push(`GHL said ${r.status} for one calendar.`); continue; } (b.events || []).forEach((e) => { if (e.id && !seenEv.has(String(e.id))) { seenEv.add(String(e.id)); evs.push({ ...e, id: String(e.id), calendarId: e.calendarId || calId }); } }); } catch (e) { problems.push("A calendar couldn't be read."); }
+      await sleep(150);
+    }
+    const live = evs.filter((e) => !evCancelled(e) && e.contactId && !isNaN(evStartMs(e))), apptGroups = [], byContact = new Map();
+    live.forEach((e) => { if (!byContact.has(e.contactId)) byContact.set(e.contactId, []); byContact.get(e.contactId).push(e); });
+    const normTitle = (t) => String(t || "").toLowerCase().replace(/^(reschedule\w*|dg|ja|fk|kq)\s+/g, "").replace(/[^a-z0-9]/g, "");
+    const evMade = (e) => { const t = Date.parse(e.dateAdded || e.createdAt || ""); return isNaN(t) ? evStartMs(e) : t; };
+    byContact.forEach((list, c) => {
+      list.sort((a, b) => evStartMs(a) - evStartMs(b));
+      const used = new Set(), mkRows = (cl, why, safeOk) => {
+        const lk = cl.filter((e) => linked.has(e.id)), keep = (lk.length === 1 ? lk[0] : cl.slice().sort((a, b) => evMade(a) - evMade(b))[0]), twoLinked = lk.length > 1;
+        const rows = cl.map((e) => ({ id: e.id, name: e.title || "", status: String(e.appointmentStatus || e.status || ""), start: normalizeDate(e.startTime) || "", calendar: e.calendarId || "", created: e.dateAdded || e.createdAt || "", linkedInTracker: linked.has(e.id), action: e === keep ? "KEEP" : (safeOk && !twoLinked && !linked.has(e.id) ? "CANCEL" : "REVIEW"), reason: e === keep ? (lk.length === 1 ? "The one the tracker is linked to" : "The earliest booked") : (twoLinked ? "The tracker is linked to more than one of these, so look first" : !safeOk ? why : linked.has(e.id) ? "The tracker is linked to this one, so look first" : "Same customer at the same time as the one to keep") }));
+        apptGroups.push({ contactId: c, customer: nameOf[c] || "", phone: phoneOf[c] || "", link: link(c), type: safeOk ? "same time" : "same title, different time", verdict: rows.every((r) => r.action !== "REVIEW") ? "SAFE" : "REVIEW", rows });
+      };
+      for (let i = 0; i < list.length; i++) { if (used.has(list[i].id)) continue; const cl = [list[i]]; for (let j = i + 1; j < list.length; j++) if (!used.has(list[j].id) && Math.abs(evStartMs(list[j]) - evStartMs(cl[0])) <= 5 * 60000) cl.push(list[j]); if (cl.length > 1) { cl.forEach((e) => used.add(e.id)); mkRows(cl, "", true); } }
+      const rest = list.filter((e) => !used.has(e.id)), byTitle = new Map();
+      rest.forEach((e) => { const k = EASTERN_DAY_FMT.format(new Date(evStartMs(e))) + "|" + normTitle(e.title); if (normTitle(e.title).length < 6) return; if (!byTitle.has(k)) byTitle.set(k, []); byTitle.get(k).push(e); });
+      byTitle.forEach((cl) => { if (cl.length > 1) mkRows(cl, "Same car and day but a different time: possibly the old time of a reschedule, look first", false); });
+    });
+    // 3) the tracker's own jobs: the same customer at the same time
+    const trackerGroups = [], jobsBy = new Map();
+    db.sales.filter((x) => x.status !== "cancelled" && !x.isRedo && x.contactId && !isNaN(Date.parse(x.date))).forEach((x) => { if (!jobsBy.has(x.contactId)) jobsBy.set(x.contactId, []); jobsBy.get(x.contactId).push(x); });
+    jobsBy.forEach((list, c) => { list.sort((a, b) => Date.parse(a.date) - Date.parse(b.date)); const used = new Set(); for (let i = 0; i < list.length; i++) { if (used.has(list[i].id)) continue; const cl = [list[i]]; for (let j = i + 1; j < list.length; j++) if (!used.has(list[j].id) && Math.abs(Date.parse(list[j].date) - Date.parse(cl[0].date)) <= 5 * 60000) cl.push(list[j]); if (cl.length > 1) { cl.forEach((x) => used.add(x.id)); trackerGroups.push({ contactId: c, customer: nameOf[c] || "", phone: phoneOf[c] || "", link: link(c), verdict: "REVIEW", rows: cl.map((x) => ({ id: x.id, name: x.car || "", status: x.status || "pending", start: x.date, paid: !!x.paid, action: "REVIEW", reason: "Two jobs for this customer at the same time: merge them on the job screen if they are the same car" })) }); } } });
+    const sum = (g) => ({ groups: g.length, safeGroups: g.filter((x) => x.verdict === "SAFE").length, reviewGroups: g.filter((x) => x.verdict !== "SAFE").length, customers: new Set(g.map((x) => x.contactId)).size, extraRecords: g.reduce((n, x) => n + x.rows.filter((r) => r.action !== "KEEP").length, 0) });
+    dupScan.result = { shop: SHOP_LOCATION_LABEL, scannedAt: new Date().toISOString(), problems: [...new Set(problems)].slice(0, 4), scanned: { opportunities: opps.length, appointments: live.length, trackerJobs: [...jobsBy.values()].reduce((n, l) => n + l.length, 0) }, repeatCustomers,
+      opportunities: { ...sum(oppGroups), list: oppGroups }, appointments: { ...sum(apptGroups), list: apptGroups }, tracker: { ...sum(trackerGroups), list: trackerGroups } };
+  } catch (e) { dupScan.result = { ...(dupScan.result || {}), error: "The scan stopped: " + (e.message || "unknown error") }; }
+  dupScan.running = false; dupScan.finishedAt = new Date().toISOString(); dupScan.progress = "";
+}
+const csvCell = (v) => { let t = String(v == null ? "" : v); if (/^[=+\-@]/.test(t) && !/^[+-]?\d/.test(t)) t = "'" + t; return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+function dupCsv(result, kind) {
+  const head = ["group", "kind", "group_verdict", "recommended_action", "customer_name", "phone", "contact_id", "record_id", "record_name", "status", "value", "pipeline", "stage", "created", "appointment_start", "calendar_id", "linked_in_tracker", "source", "reason", "contact_link"], out = [head.join(",")];
+  const kinds = kind === "all" ? ["opportunities", "appointments", "tracker"] : [kind], one = { opportunities: "opportunity", appointments: "appointment", tracker: "tracker job" };
+  kinds.forEach((k) => ((result[k] && result[k].list) || []).forEach((g, i) => g.rows.forEach((r) => out.push([`${one[k][0].toUpperCase()}${i + 1}`, one[k], g.verdict, r.action, g.customer, g.phone, g.contactId, r.id, r.name, r.status, r.value != null ? r.value : "", r.pipeline || "", r.stage || "", r.created || "", r.start || "", r.calendar || "", r.linkedInTracker == null ? "" : (r.linkedInTracker ? "yes" : "no"), r.source || "", r.reason, g.link].map(csvCell).join(",")))));
+  return out.join("\r\n") + "\r\n";
+}
+app.post("/api/owner/ghl-duplicates/scan", requireOwner, (req, res) => { if (!ghlConfigured()) return res.status(400).json({ error: "This shop isn't connected to GHL." }); runDupScan().catch(() => { dupScan.running = false; }); res.json({ started: true }); });
+app.get("/api/owner/ghl-duplicates", requireOwner, (req, res) => { res.set("Cache-Control", "no-store"); res.json({ configured: ghlConfigured(), running: dupScan.running, progress: dupScan.progress, startedAt: dupScan.startedAt, finishedAt: dupScan.finishedAt, result: dupScan.result }); });
+app.get("/api/owner/ghl-duplicates.csv", requireOwner, (req, res) => {
+  const kind = ["opportunities", "appointments", "tracker", "all"].includes(req.query.kind) ? req.query.kind : "all";
+  if (!dupScan.result || dupScan.result.error) return res.status(404).send("Run the scan first.");
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }), shop = String(SHOP_LOCATION_LABEL).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  res.set({ "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="duplicates-${kind}-${shop}-${day}.csv"`, "Cache-Control": "no-store" }); res.send("﻿" + dupCsv(dupScan.result, kind));
+});
 app.get("/api/owner/ghl-value-log", requireOwner, (req, res) => {
   const db = loadDB(), mode = valueMode();
   const near = db.sales.filter((s) => { const t = Date.parse(s.date); return !s.isRedo && !redoFree(s) && s.status !== "cancelled" && s.status !== "no_show" && saleTotal(s) > 0 && !isNaN(t) && Math.abs(Date.now() - t) <= VALUE_DAYS * 86400000; });
