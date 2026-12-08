@@ -6326,6 +6326,68 @@ app.post("/api/owner/ghl-alignment/fix", requireOwner, async (req, res) => {
   if (action === "heal") { const out = await syncContactNow(sale.contactId); return res.json({ ok: true, ...(out || {}) }); }
   res.status(400).json({ error: "Unknown action." });
 });
+// "Compare with GHL" for ONE day: what GHL's calendars show for that day against what the tracker shows, and every reason the counts differ. Reading changes nothing.
+app.get("/api/manager/day-compare", requireManager, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!ghlConfigured()) return res.json({ configured: false });
+  const date = String(req.query.date || ""); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: "Pick a day first." });
+  const [Y, M, D] = date.split("-").map(Number), t0 = easternWallClockToUTC(Y, M - 1, D, 0, 0, 0).getTime(), t1 = easternWallClockToUTC(Y, M - 1, D + 1, 0, 0, 0).getTime();
+  const headers = { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-04-15", Accept: "application/json" }, now = Date.now();
+  const db = loadDB(), redoCals = redoCalendarSet(db), cals = new Set([...redoCals, ...String(process.env.GHL_SWEEP_CALENDARS || "").split(",").map((x) => x.trim()).filter(Boolean)]);
+  db.sales.forEach((x) => { if (x.calendarId && Date.parse(x.date) > now - 120 * 86400000) cals.add(String(x.calendarId)); });
+  const evs = [], problems = [], seen = new Set();
+  for (const calId of cals) {
+    try {
+      const r = await fetch(`${GHL_API_BASE}/calendars/events?locationId=${encodeURIComponent(GHL_LOCATION_ID)}&calendarId=${encodeURIComponent(calId)}&startTime=${t0}&endTime=${t1}`, { headers, signal: AbortSignal.timeout(20000) });
+      const b = await r.json().catch(() => null);
+      if (!r.ok || !b) { problems.push(`GHL said ${r.status} for one calendar`); continue; }
+      (b.events || []).forEach((e) => { if (e.id && !seen.has(String(e.id))) { seen.add(String(e.id)); evs.push({ ...e, id: String(e.id), calendarId: e.calendarId || calId }); } });
+    } catch (e) { problems.push(e.message || "a calendar couldn't be read"); }
+    await new Promise((ok) => setTimeout(ok, 100));
+  }
+  const dayOf = (iso) => { const t = Date.parse(iso); return isNaN(t) ? "" : EASTERN_DAY_FMT.format(new Date(t)); };
+  const jobs = db.sales.filter((x) => dayOf(x.date) === date), isDead = (x) => x.status === "cancelled" || x.status === "no_show", live = jobs.filter((x) => !isDead(x));
+  const active = evs.filter((e) => !evCancelled(e)), byId = new Map(active.map((e) => [e.id, e])), matched = new Set(), rows = [];
+  const row = (kind, j, ev, action) => rows.push({ kind, action: action || null, saleId: j ? j.id : null, contactId: (j && j.contactId) || (ev && ev.contactId) || null, customer: j ? (j.customerName || "") : "", car: j ? (j.car || "") : "", trackerStatus: j ? (j.status || "pending") : "", trackerDate: j ? j.date : null, ghlTitle: ev ? String(ev.title || "") : "", ghlStatus: ev ? String(ev.appointmentStatus || ev.status || "") : "", ghlDate: ev ? (normalizeDate(ev.startTime) || null) : null, eventId: ev ? ev.id : null });
+  const unmatched = [];
+  live.forEach((j) => {
+    let ev = evFor(j, byId);
+    if (!ev && j.contactId) ev = active.find((e) => !matched.has(e.id) && e.contactId && e.contactId === j.contactId && Math.abs(evStartMs(e) - Date.parse(j.date)) < 60000 && (!j.calendarId || !e.calendarId || String(j.calendarId) === String(e.calendarId)));
+    if (ev) { matched.add(ev.id); const t = String(ev.title || "").trim(); if (t && t !== String(j.car || "").trim()) row("title", j, ev, j.titleLocked ? null : "heal"); return; }
+    if (!(j.ghlOpportunityId || j.ghlAppointmentId)) { row(j.isRedo ? "redo-here" : "only-here", j, null, null); return; }
+    unmatched.push(j);
+  });
+  const byContact = new Map(); unmatched.forEach((j) => { if (j.contactId) byContact.set(j.contactId, true); });
+  const cEvents = new Map(); let unreadable = 0;
+  for (const c of byContact.keys()) { const e = await ghlEventsFor(c); if (e) cEvents.set(c, e); else unreadable++; await new Promise((ok) => setTimeout(ok, 100)); }
+  const fresh = loadDB();
+  unmatched.forEach((j) => {
+    const events = cEvents.get(j.contactId); if (!events) { row("unreadable", j, null, null); return; }
+    const found = alignmentRows(fresh, j.contactId, events).filter((r) => r.saleId === j.id);
+    if (found.length) { const r = found[0], ev = events.find((e) => String(e.id) === String(r.ghlId || "")) || evFor(j, new Map(events.map((e) => [String(e.id), e]))); row(r.kind, j, ev || { startTime: r.ghlDate, appointmentStatus: r.ghlStatus }, r.action); return; }
+    const own = evFor(j, new Map(events.map((e) => [String(e.id), e])));
+    if (own && !evCancelled(own) && dayOf(own.startTime) && dayOf(normalizeDate(own.startTime)) !== date) row("time", j, own, isServiced(j) || j.completed || j.paid || j.status === "arrived" ? null : "heal");
+    else if (own && evCancelled(own)) row("cancelled-in-ghl", j, own, null);
+    else row("not-in-ghl", j, null, null);
+  });
+  active.forEach((e) => {
+    if (matched.has(e.id)) return;
+    const mine = fresh.sales.find((x) => [x.ghlOpportunityId, x.ghlAppointmentId].some((i) => i && String(i).split("~")[0] === e.id));
+    if (mine) { row("moved-here", mine, e, "heal"); return; }
+    if (e.contactId && fresh.sales.some((x) => x.contactId === e.contactId && Math.abs(Date.parse(x.date) - evStartMs(e)) < 60000)) return;
+    row("missing-here", null, e, null);
+  });
+  const dead = jobs.filter(isDead).length, redo = live.filter((x) => x.isRedo).length, byHand = live.filter((x) => !x.isRedo && !(x.ghlOpportunityId || x.ghlAppointmentId)).length;
+  res.json({ configured: true, date, ghl: { active: active.length, redoCalendar: active.filter((e) => redoCals.has(String(e.calendarId))).length }, tracker: { total: jobs.length, live: live.length, deadOrCancelled: dead, redo, byHand }, rows: rows.slice(0, 80), unreadable, problems: problems.slice(0, 3), checkedAt: new Date().toISOString() });
+});
+// One-tap catch-up for one job from the day compare: the same thing the automatic check does for a customer, nothing more.
+app.post("/api/manager/day-compare/sync", requireManager, async (req, res) => {
+  if (!ghlConfigured()) return res.json({ configured: false });
+  const sale = loadDB().sales.find((x) => x.id === (req.body || {}).saleId);
+  if (!sale || !sale.contactId) return res.status(404).json({ error: "Job not found." });
+  const r = await syncContactNow(sale.contactId); if (!r) return res.status(502).json({ error: "Couldn't read GHL just now. Nothing was changed." });
+  res.json({ ok: true, ...r, locked: !!(loadDB().sales.find((x) => x.id === sale.id) || {}).titleLocked });
+});
 // The same report for the rep tracker, so one screen can show all the shops. Read-only.
 app.post("/api/cross-location/ghl-heal", async (req, res) => { if (!crossSecretOk(req)) return res.status(401).json({ error: "Bad secret." }); res.json(await runGhlHeal()); });
 app.get("/api/cross-location/ghl-alignment", async (req, res) => { if (!crossSecretOk(req)) return res.status(401).json({ error: "Bad secret." }); res.set("Cache-Control", "no-store"); res.json(await ghlAlignmentReport()); });

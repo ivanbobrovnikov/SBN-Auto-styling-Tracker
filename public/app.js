@@ -4439,6 +4439,54 @@ async function renderManagerPerformance(content) {
   await load();
 }
 
+// "Compare with GHL" for the day on screen: GHL's calendars against the tracker, and every reason the two counts differ. Looking changes nothing; each fix is one tap.
+const DC_LABEL = { title: "Title was changed in GHL", time: "Moved to another time or day in GHL", rescheduled: "Rescheduled in GHL, not moved here", "moved-here": "Moved onto this day in GHL", "cancelled-in-ghl": "Cancelled in GHL, still live here", "noshow-in-ghl": "Marked no-show in GHL", "cancelled-here-live-there": "Cancelled here by a person, still live in GHL", "not-in-ghl": "Linked to GHL, but GHL has no matching appointment", "missing-here": "In GHL, not in the tracker", "only-here": "Only in the tracker (added by hand, not from a GHL booking)", "redo-here": "Free redos (they live on their own calendar)", unreadable: "Couldn't read these from GHL just now" };
+const DC_ORDER = ["title", "time", "rescheduled", "moved-here", "cancelled-in-ghl", "cancelled-here-live-there", "noshow-in-ghl", "not-in-ghl", "missing-here", "only-here", "redo-here", "unreadable"];
+async function showDayCompare(date, onDone, addByHand) {
+  document.querySelectorAll(".dc-sheet").forEach((n) => n.remove());
+  const overlay = el("div", { class: "dc-sheet", "data-part": "day-compare", style: "position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:9999;display:flex;align-items:flex-end;justify-content:center", onclick: (e) => { if (e.target === overlay) overlay.remove(); } });
+  const box = el("div", { class: "card", style: "width:100%;max-width:560px;margin:0;border-radius:18px 18px 0 0;max-height:92vh;overflow-y:auto;padding:18px" }); overlay.appendChild(box); document.body.appendChild(overlay);
+  const isOwner = session.role === "owner", when = (iso) => (iso ? new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "none");
+  const dayLabel = new Date(date + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+  async function draw() {
+    box.innerHTML = "";
+    box.appendChild(el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:2px" }, [el("div", { style: "font-size:19px;font-weight:700", text: "Compare with GHL" }), el("button", { class: "ghost", "data-act": "dc-close", style: "padding:4px 12px", text: "Close", onclick: () => overlay.remove() })]));
+    box.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:12px", text: dayLabel }));
+    const status = el("div", { class: "muted", style: "font-size:13px", text: "Reading GHL's calendars for this day..." }); box.appendChild(status);
+    let d; try { d = await api(`/api/manager/day-compare?date=${encodeURIComponent(date)}`); } catch (e) { status.style.color = "var(--red)"; status.textContent = e.message || "Couldn't compare just now."; return; }
+    status.remove();
+    if (!d.configured) { box.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "This shop isn't connected to GHL's API, so it can't be compared." })); return; }
+    const tile = (n, label, sub) => el("div", { style: "flex:1;min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg)" }, [el("div", { style: "font-size:34px;font-weight:800;line-height:1", text: String(n) }), el("div", { style: "font-size:13px;font-weight:600;margin-top:4px", text: label }), el("div", { class: "muted", style: "font-size:11.5px;margin-top:2px", text: sub })]);
+    const tr = d.tracker, extra = [tr.deadOrCancelled ? `${tr.deadOrCancelled} cancelled or no-show` : "", tr.redo ? `${tr.redo} free redo${tr.redo === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ");
+    box.appendChild(el("div", { "data-part": "dc-counts", style: "display:flex;gap:10px;margin-bottom:12px" }, [
+      tile(d.ghl.active, "In GHL", d.ghl.redoCalendar ? `${d.ghl.redoCalendar} of them on a redo calendar` : "active appointments on this day"),
+      tile(tr.live, "In the tracker", extra ? `live jobs (plus ${extra})` : "live jobs on this day")]));
+    if (d.unreadable || d.problems.length) box.appendChild(el("div", { style: "font-size:12.5px;color:var(--warn);margin-bottom:8px", text: `${d.unreadable ? d.unreadable + " customer(s) couldn't be read. " : ""}${d.problems.length ? "Part of GHL's calendar couldn't be read, so this may be incomplete." : ""}` }));
+    const attention = d.rows.filter((r) => !["only-here", "redo-here"].includes(r.kind));
+    if (!attention.length) box.appendChild(el("div", { "data-level": "clear", style: "padding:10px 14px;border-radius:12px;background:rgba(61,214,140,0.12);color:var(--green);font-weight:600;font-size:14px;margin-bottom:10px", text: "✓ Every GHL appointment on this day is in the tracker, and nothing disagrees." }));
+    const refresh = async () => { if (onDone) onDone(); await draw(); };
+    DC_ORDER.forEach((k) => {
+      const list = d.rows.filter((r) => r.kind === k); if (!list.length) return;
+      box.appendChild(el("div", { class: "muted", style: "font-size:11.5px;letter-spacing:0.04em;margin:12px 0 4px", text: `${DC_LABEL[k].toUpperCase()} (${list.length})` }));
+      if (k === "missing-here" && isOwner) box.appendChild(el("button", { class: "ghost", "data-act": "dc-bring-in", style: "margin:2px 0 6px", text: "Bring them in from GHL", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Bringing them in..."; try { await api("/api/owner/missing-sweep", { method: "POST", body: JSON.stringify({ apply: true }) }); } catch (x) { /* shown again by the refresh */ } await refresh(); } }));
+      list.forEach((r) => {
+        const detail = k === "title" ? `GHL now says: ${r.ghlTitle}` : k === "missing-here" ? `${when(r.ghlDate)} · ${r.ghlTitle || "no title"}` : r.ghlDate ? `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}  →  GHL: ${String(r.ghlStatus || "").toLowerCase() || "?"}, ${when(r.ghlDate)}` : `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}`;
+        const mine = el("div", { "data-part": "dc-row", "data-kind": r.kind, style: "padding:8px 0;border-top:1px solid var(--border)" }, [
+          el("div", { style: "font-size:13px;font-weight:500", text: k === "missing-here" ? (r.ghlTitle || "Appointment").slice(0, 70) : [r.customer, (r.car || "").slice(0, 52)].filter(Boolean).join(" · ") }),
+          el("div", { class: "muted", style: "font-size:12px;margin-top:2px", text: detail })]);
+        const act = r.action === "heal" ? { text: k === "title" ? "Use GHL's title" : "Update from GHL", run: () => api("/api/manager/day-compare/sync", { method: "POST", body: JSON.stringify({ saleId: r.saleId }) }) }
+          : isOwner && r.action === "cancel" ? { text: "Cancel it here", run: () => api("/api/owner/ghl-alignment/fix", { method: "POST", body: JSON.stringify({ saleId: r.saleId, action: "cancel" }) }) }
+          : isOwner && r.action === "bring-back" ? { text: "Bring it back", run: () => api("/api/owner/ghl-alignment/fix", { method: "POST", body: JSON.stringify({ saleId: r.saleId, action: "bring-back" }) }) } : null;
+        if (act) mine.appendChild(el("button", { class: "ghost", "data-act": "dc-fix", style: "margin-top:6px;font-size:12px", text: act.text, onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Working..."; try { const out = await act.run(); if (out && out.locked && k === "title") { e.target.textContent = "Title was typed by hand here: edit it on the job"; return; } } catch (x) { e.target.textContent = x.message || "Couldn't do that"; return; } await refresh(); } }));
+        else if (k === "title" && r.saleId) mine.appendChild(el("div", { class: "muted", style: "font-size:11.5px;margin-top:4px", text: "This title was typed by hand here, so it is left alone. Edit it on the job." }));
+        box.appendChild(mine);
+      });
+    });
+    if (addByHand) box.appendChild(el("div", { style: "margin-top:14px;padding-top:10px;border-top:1px solid var(--border);text-align:center" }, [el("a", { href: "#", "data-act": "dc-add-by-hand", style: "font-size:12.5px;color:var(--sub)", text: "Still missing a job? Add it by hand", onclick: (e) => { e.preventDefault(); overlay.remove(); addByHand(); } })]));
+  }
+  draw();
+}
+
 // ---------------- Manager job-status board (used by both manager and owner) ----------------
 function renderDayNav(onChange) {
   const dateInput = el("input", { type: "date", value: easternToday() });
@@ -5446,7 +5494,7 @@ async function renderManagerJobs(content) {
       el("div", { "aria-hidden": "true", style: "font-size:44px;font-weight:700;line-height:1", text: "\u203A" })]));
   }
   content.appendChild(unpaidBox);
-  content.appendChild(el("div", { style: "display:flex;gap:10px 18px;flex-wrap:wrap;align-items:center;margin-bottom:12px" }, [nav.el, el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [addToggleBtn])]));
+  content.appendChild(el("div", { style: "display:flex;gap:10px 18px;flex-wrap:wrap;align-items:center;margin-bottom:12px" }, [nav.el, el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [el("button", { class: "ghost", "data-act": "day-compare", style: "margin-bottom:0", text: "Compare with GHL", onclick: () => showDayCompare(nav.getParams().date, () => load(), () => { addFormWrap.style.display = "block"; addFormWrap.scrollIntoView({ block: "center" }); }) })])]));
   content.appendChild(addFormWrap);
   content.appendChild(el("div", { class: "jp-main" }, [leftEl, panelHost]));
   setView(view);
