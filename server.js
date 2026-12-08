@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-08-invoicedetail";
+const BUILD = "2026-12-08-movedlink";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -6141,6 +6141,8 @@ async function ghlEventsFor(contactId) {
   } catch (e) { return null; }
 }
 const evCancelled = (e) => /cancel|invalid|deleted/i.test(String(e.appointmentStatus || e.status || ""));
+// The GHL appointment a job belongs to. Some shops stored GHL's opportunity id in one field and the real appointment id in another (or an id with a "~" tail), so every id the job holds is tried.
+const evFor = (j, byId) => { for (const id of [j.ghlOpportunityId, j.ghlAppointmentId, String(j.ghlOpportunityId || "").split("~")[0], String(j.ghlAppointmentId || "").split("~")[0]]) { if (id && byId.has(id)) return byId.get(id); } return null; };
 const evStartMs = (e) => { const iso = normalizeDate(e.startTime); return iso ? Date.parse(iso) : NaN; };
 function reconcileContact(db, contactId, events) {
   const out = { titles: 0, times: 0, calendars: 0, merged: 0, seen: 0, revived: 0, closes: 0, mergedNames: [], revivedNames: [] };
@@ -6154,7 +6156,7 @@ function reconcileContact(db, contactId, events) {
   const deadHere = mine().filter((j) => (j.status === "no_show" || (j.status === "cancelled" && !j.cancelledManually)) && !j.completed && !j.paid && !isNaN(Date.parse(j.date)));
   const needOrphan = [];
   deadHere.forEach((j) => {
-    const jm = Date.parse(j.date), own = j.ghlOpportunityId ? byId.get(j.ghlOpportunityId) : null;
+    const jm = Date.parse(j.date), own = evFor(j, byId);
     if (own && evActive(own)) { const ms = evStartMs(own); if (!isNaN(ms) && ms >= jm + GHL_MOVE_MS && ms >= Date.now() - 86400000) { bringBackMoved(db, j, ms); out.revived++; out.revivedNames.push(j.customerName || j.car); } return; }
     needOrphan.push(j);
   });
@@ -6165,7 +6167,7 @@ function reconcileContact(db, contactId, events) {
     if (att && att.salesRepId && j.salesRepId && att.salesRepId !== j.salesRepId) reCloseCredit(db, GHL_RESCHED, j, att, null);
   });
   mine().forEach((j) => {
-    const ev = j.ghlOpportunityId ? byId.get(j.ghlOpportunityId) : null;
+    const ev = evFor(j, byId);
     if (!ev || evCancelled(ev)) return;
     if (!j.ghlApptSeen) { j.ghlApptSeen = true; out.seen++; }                     // proof that this job's id really is a GHL appointment id
     // The TITLE follows GHL for every job, not only open ones: the price lives in the title, and it is very often corrected after the car has arrived, been worked on or been paid. A job someone cancelled here,
@@ -6207,10 +6209,10 @@ function reconcileContact(db, contactId, events) {
       if (mapped && mapped !== j.baseService) { note(j, "Service", j.baseService, mapped); j.baseService = mapped; }
     }
   });
-  const gone = (s) => !byId.has(s.ghlOpportunityId) || evCancelled(byId.get(s.ghlOpportunityId));
+  const gone = (s) => { const e = evFor(s, byId); return !e || evCancelled(e); };
   if (!db.ghlIdsAreAppointments && db.sales.filter((s) => s.ghlApptSeen).length >= 3) db.ghlIdsAreAppointments = true;
   const stale = mine().filter((s) => open(s) && (s.ghlApptSeen || db.ghlIdsAreAppointments) && s.ghlOpportunityId && !String(s.ghlOpportunityId).includes("~") && gone(s)).sort((a, b) => (a.closedAt || "") < (b.closedAt || "") ? -1 : 1);
-  const fresh = mine().filter((s) => open(s) && s.ghlOpportunityId && byId.has(s.ghlOpportunityId) && !evCancelled(byId.get(s.ghlOpportunityId)));
+  const fresh = mine().filter((s) => open(s) && s.ghlOpportunityId && (e => e && !evCancelled(e))(evFor(s, byId)));
   const used = new Set(), day = (s) => EASTERN_DAY_FMT.format(new Date(s.date));
   stale.forEach((a) => {
     const score = (b) => (titlesMatch(a.car, b.car) ? 2 : 0) + (day(a) === day(b) ? 1 : 0) + (Math.abs(Date.parse(a.date) - Date.parse(b.date)) <= 15 * 60000 ? 1 : 0);
@@ -6279,10 +6281,10 @@ function alignmentRows(db, contactId, events) {
   const rows = [], now = Date.now(), byId = new Map(events.filter((e) => e.id).map((e) => [e.id, e]));
   const mine = db.sales.filter((s) => s.contactId === contactId && !s.isRedo);
   const row = (j, kind, ev, action) => rows.push({ saleId: j.id, kind, action: action || null, customer: j.customerName || "", car: j.car || "", trackerStatus: j.status || "pending", trackerDate: j.date, ghlStatus: ev ? String(ev.appointmentStatus || ev.status || "") : "", ghlDate: ev ? (normalizeDate(ev.startTime) || null) : null });
-  const orphanOf = uniqueOrphanMatches(db, events, mine.filter((j) => (j.status === "no_show" || (j.status === "cancelled" && !j.cancelledManually)) && !j.completed && !j.paid && !isNaN(Date.parse(j.date)) && !(j.ghlOpportunityId && byId.get(j.ghlOpportunityId) && evActive(byId.get(j.ghlOpportunityId)))));
+  const orphanOf = uniqueOrphanMatches(db, events, mine.filter((j) => (j.status === "no_show" || (j.status === "cancelled" && !j.cancelledManually)) && !j.completed && !j.paid && !isNaN(Date.parse(j.date)) && !(evFor(j, byId) && evActive(evFor(j, byId)))));
   mine.forEach((j) => {
     const jm = Date.parse(j.date); if (isNaN(jm)) return;
-    const own = j.ghlOpportunityId ? byId.get(j.ghlOpportunityId) : null, ms = own ? evStartMs(own) : NaN, worked = isServiced(j) || !!j.completed || !!j.paid || j.status === "arrived", dead = j.status === "no_show" || j.status === "cancelled";
+    const own = evFor(j, byId), ms = own ? evStartMs(own) : NaN, worked = isServiced(j) || !!j.completed || !!j.paid || j.status === "arrived", dead = j.status === "no_show" || j.status === "cancelled";
     if (dead) {
       if (j.completed || j.paid) return;
       const manual = j.status === "cancelled" && j.cancelledManually;
@@ -6290,7 +6292,8 @@ function alignmentRows(db, contactId, events) {
       if (!manual && orphanOf.has(j.id)) row(j, "rescheduled", orphanOf.get(j.id), "heal");
       return;
     }
-    if (worked || !own) return;
+    if (worked) return;
+    if (!own) { if ((j.ghlOpportunityId || j.ghlAppointmentId) && jm >= now - 86400000) row(j, "not-in-ghl", null, null); return; }   // the job says it came from GHL, but none of this customer's GHL appointments is it
     if (evCancelled(own)) return row(j, "cancelled-in-ghl", own, "cancel");
     if (/no.?show/i.test(String(own.appointmentStatus || own.status || "")) && jm < now) return row(j, "noshow-in-ghl", own, null);
     if (evActive(own) && !isNaN(ms) && Math.abs(ms - jm) > 60000) row(j, "time", own, "heal");

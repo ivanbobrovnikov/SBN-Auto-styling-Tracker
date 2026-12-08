@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-08-invoicedetail";
+const UI_BUILD = "2026-12-08-movedlink";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -3941,7 +3941,7 @@ async function renderCleanup(content) {
   };
   // "Compare with GHL": every place this shop disagrees with GHL. Reading it changes nothing; the buttons fix one thing at a time (or everything the automatic check can fix).
   const cmpBox = el("div", { "data-part": "ghl-compare", style: "margin-top:12px;padding-top:10px;border-top:1px solid var(--border)" });
-  const KIND = { rescheduled: "Rescheduled in GHL, not moved here", "cancelled-here-live-there": "Cancelled here by a person, but still live in GHL", "cancelled-in-ghl": "Cancelled in GHL, still live here", time: "Different time in GHL", "noshow-in-ghl": "No-show in GHL, still pending here" };
+  const KIND = { rescheduled: "Rescheduled in GHL, not moved here", "cancelled-here-live-there": "Cancelled here by a person, but still live in GHL", "cancelled-in-ghl": "Cancelled in GHL, still live here", "not-in-ghl": "Linked to GHL, but GHL has no matching appointment (check it by hand)", time: "Different time in GHL", "noshow-in-ghl": "No-show in GHL, still pending here" };
   const ACTION = { heal: "Fix", cancel: "Cancel it here", "bring-back": "Bring it back" };
   const shortWhen = (iso) => (iso ? new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "none");
   const niceStatus = (x) => String(x || "pending").replace("_", "-");
