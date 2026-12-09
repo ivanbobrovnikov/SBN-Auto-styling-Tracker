@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-09-twoway";
+const BUILD = "2026-12-09-pushnow";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -6306,7 +6306,7 @@ async function runGhlPush() {
           logAudit(d, { auth: { label: "Auto (sent to GHL)", role: "system" } }, s, "Sent to GHL", "", [wantTime ? "time " + new Date(start).toISOString().slice(0, 16) : "", wantTitle ? "title" : ""].filter(Boolean).join(" + "));
           if (snapSame("time", Date.parse(s.date), s.ghlSnap.startMs) && snapSame("title", String(s.car || "").trim(), s.ghlSnap.title)) delete s.ghlPush; else { s.ghlPush.tries = 0; s.ghlPush.next = 0; } });
       } else if (r.status === 401 || r.status === 403) {
-        ghlPushBlockedUntil = Date.now() + 3600000; ghlPushNote = { ...ghlPushNote, error: "GHL refused: this shop's connection isn't allowed to edit calendar events. Turn on \"Edit calendar events\" for its private integration in GHL." };
+        ghlPushBlockedUntil = Date.now() + 120000; ghlPushNote = { ...ghlPushNote, error: "GHL refused: this shop's connection isn't allowed to edit calendar events. Turn on \"Edit calendar events\" for its private integration in GHL." };
         finish((d, s) => { s.ghlPush.error = ghlPushNote.error; }); break;
       } else if (r.status >= 400 && r.status < 500 && r.status !== 429) {
         finish((d, s) => { s.ghlPush.tries = (s.ghlPush.tries || 0) + 1; s.ghlPush.error = `GHL wouldn't take the change${why ? ": " + String(why).slice(0, 120) : " (" + r.status + ")"}`; if (s.ghlPush.tries >= 4) s.ghlPush.failed = true; else s.ghlPush.next = Date.now() + Math.pow(2, s.ghlPush.tries) * 60000; });
@@ -6315,6 +6315,16 @@ async function runGhlPush() {
     }
     ghlPushPending = loadDB().sales.some((x) => x.ghlPush && !x.ghlPush.failed);
   } catch (e) { console.error("GHL push failed:", e.message); } finally { ghlPushBusy = false; }
+}
+// "Send now": forget any wait or give-up, try every queued change once more right away, and report GHL's own answer for each job that still can't go.
+async function pushNowAndReport() {
+  ghlPushBlockedUntil = 0;
+  const d = loadDB(); d.sales.forEach((x) => { if (x.ghlPush) { x.ghlPush.failed = false; x.ghlPush.tries = 0; x.ghlPush.next = 0; } }); saveDB(d, true);
+  ghlPushPending = true;
+  for (let i = 0; i < 40 && ghlPushBusy; i++) await new Promise((ok) => setTimeout(ok, 500));
+  await runGhlPush();
+  const left = loadDB().sales.filter((x) => x.ghlPush);
+  return { sent: ghlPushNote.sent, waiting: left.length, problems: left.map((x) => ({ customer: x.customerName || "", car: String(x.car || "").slice(0, 50), error: x.ghlPush.error || "" })).slice(0, 10) };
 }
 function reconcileContact(db, contactId, events) {
   const out = { titles: 0, times: 0, calendars: 0, merged: 0, seen: 0, revived: 0, closes: 0, snaps: 0, queued: 0, mergedNames: [], revivedNames: [] };
@@ -6455,6 +6465,7 @@ async function runGhlHeal() {
     return total;
   } finally { ghlHealRunning = false; }
 }
+app.post("/api/manager/ghl-push/now", requireManager, async (req, res) => { if (!ghlConfigured()) return res.status(400).json({ error: "This shop isn't connected to GHL." }); res.json(await pushNowAndReport()); });
 app.post("/api/owner/ghl-heal", requireOwner, async (req, res) => res.json(await runGhlHeal()));
 // ---- "Compare with GHL": every place this shop disagrees with GHL, WITHOUT changing anything ----
 // kind: rescheduled (dead here, live and later in GHL) | cancelled-here-live-there (a PERSON cancelled it here, GHL still has it live) | cancelled-in-ghl (GHL cancelled it, still live here)

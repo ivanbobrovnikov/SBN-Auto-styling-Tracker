@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-09-twoway";
+const UI_BUILD = "2026-12-09-pushnow";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -4018,6 +4018,7 @@ async function renderCleanup(content) {
       const pu = st.push, bad = pu.failed || pu.error;
       ghlCard.appendChild(el("div", { "data-part": "ghl-push", style: `font-size:13px;margin-top:6px;color:${bad ? "var(--warn)" : "var(--sub)"}`, text: st.calSync === "off" ? "Calendar sync with GHL is off." : st.calSync === "pull" ? "Calendar sync: GHL to tracker only." : `Changes made here go to GHL: ${pu.sent} sent since the last restart, ${pu.waiting} waiting${pu.failed ? `, ${pu.failed} couldn't be sent` : ""}.${pu.error ? " " + pu.error : ""}` }));
     }
+    if (st.push && st.calSync === "on" && (st.push.waiting || st.push.failed || st.push.error)) ghlCard.appendChild(el("button", { class: "ghost", "data-act": "ghl-push-now", style: "margin-top:6px", text: "Send to GHL now", onclick: (e) => pushToGhlNow(e.target, async () => drawGhl(await api("/api/owner/ghl-sync-status"))) }));
     const out = el("div", { style: "margin-top:8px;font-size:13px", "data-part": "ghl-result" });
     if (result) out.textContent = result.configured === false ? "Not set up." : `Checked ${result.checked} customer${result.checked === 1 ? "" : "s"}: ${result.titles} title${result.titles === 1 ? "" : "s"}, ${result.times} time${result.times === 1 ? "" : "s"} and ${result.calendars} calendar${result.calendars === 1 ? "" : "s"} updated, ${result.merged} moved appointment${result.merged === 1 ? "" : "s"} merged${result.mergedNames && result.mergedNames.length ? " (" + result.mergedNames.join(", ") + ")" : ""}${result.unreadable ? `. ${result.unreadable} couldn't be read from GHL and were left alone` : ""}.`;
     const btn = el("button", { class: "ghost", "data-act": "ghl-check", style: "margin-top:8px", text: "Check GHL now", onclick: async () => { btn.disabled = true; btn.textContent = "Checking GHL..."; try { const r = await api("/api/owner/ghl-heal", { method: "POST", body: "{}" }); drawGhl(await api("/api/owner/ghl-sync-status"), r); } catch (e) { btn.disabled = false; btn.textContent = "Check GHL now"; alert(e.message || "Couldn't check GHL."); } } });
@@ -4527,6 +4528,14 @@ async function renderManagerPerformance(content) {
 }
 
 // "Compare with GHL" for the day on screen: GHL's calendars against the tracker, and every reason the two counts differ. Looking changes nothing; each fix is one tap.
+// Sends every change waiting to go to GHL right now and says what GHL answered. onDone redraws the screen it was pressed on.
+function pushToGhlNow(btn, onDone) {
+  const was = btn.textContent; btn.disabled = true; btn.textContent = "Sending to GHL...";
+  return api("/api/manager/ghl-push/now", { method: "POST", body: "{}" }).then((r) => {
+    const msg = r.waiting ? `Sent. ${r.waiting} still couldn't go: ${(r.problems || []).map((p) => `${p.customer || p.car}: ${p.error}`).join(" | ")}` : "Sent. Everything changed here is now in GHL.";
+    alert(msg); if (onDone) onDone();
+  }).catch((e) => { btn.disabled = false; btn.textContent = was; alert(e.message || "Couldn't send."); });
+}
 const DC_LABEL = { title: "Title was changed in GHL", time: "Moved to another time or day in GHL", rescheduled: "Rescheduled in GHL, not moved here", "moved-here": "Moved onto this day in GHL", "cancelled-in-ghl": "Cancelled in GHL, still live here", "noshow-in-ghl": "Marked no-show in GHL", "cancelled-here-live-there": "Cancelled here by a person, still live in GHL", "not-in-ghl": "Linked to GHL, but GHL has no matching appointment", "missing-here": "In GHL, not in the tracker", "only-here": "Only in the tracker (added by hand, not from a GHL booking)", "redo-here": "Free redos (they live on their own calendar)", "push-waiting": "Changed here, not in GHL yet", unreadable: "Couldn't read these from GHL just now" };
 const DC_ORDER = ["push-waiting", "title", "time", "rescheduled", "moved-here", "cancelled-in-ghl", "cancelled-here-live-there", "noshow-in-ghl", "not-in-ghl", "missing-here", "only-here", "redo-here", "unreadable"];
 async function showDayCompare(date, onDone, addByHand) {
@@ -4555,6 +4564,7 @@ async function showDayCompare(date, onDone, addByHand) {
     DC_ORDER.forEach((k) => {
       const list = d.rows.filter((r) => r.kind === k); if (!list.length) return;
       box.appendChild(el("div", { class: "muted", style: "font-size:11.5px;letter-spacing:0.04em;margin:12px 0 4px", text: `${DC_LABEL[k].toUpperCase()} (${list.length})` }));
+      if (k === "push-waiting") box.appendChild(el("button", { class: "ghost", "data-act": "dc-push-now", style: "margin:2px 0 6px", text: "Send to GHL now", onclick: (e) => pushToGhlNow(e.target, refresh) }));
       if (k === "missing-here" && isOwner) box.appendChild(el("button", { class: "ghost", "data-act": "dc-bring-in", style: "margin:2px 0 6px", text: "Bring them in from GHL", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Bringing them in..."; try { await api("/api/owner/missing-sweep", { method: "POST", body: JSON.stringify({ apply: true }) }); } catch (x) { /* shown again by the refresh */ } await refresh(); } }));
       list.forEach((r) => {
         const detail = k === "push-waiting" ? (r.reason || "") : k === "title" ? `GHL now says: ${r.ghlTitle}` : k === "missing-here" ? `${when(r.ghlDate)} · ${r.ghlTitle || "no title"}` : r.ghlDate ? `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}  →  GHL: ${String(r.ghlStatus || "").toLowerCase() || "?"}, ${when(r.ghlDate)}` : `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}`;
