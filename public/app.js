@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-08-dupes";
+const UI_BUILD = "2026-12-09-twoway";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -3703,10 +3703,14 @@ async function renderShopSettings(content) {
   mode.value = d.settings.valueSync || "";
   const card2 = el("div", { class: "card", style: "margin:0 0 12px" }, [el("div", { style: "font-size:13px;font-weight:600", text: "Update GHL opportunity values" }), mode, el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:12px", text: d.ghlConnected ? "GHL is connected for this shop." : "GHL isn't connected for this shop (token not set in Railway)." }), f.valueFrom.node]);
   out.appendChild(card2);
+  const calMode = el("select", { "data-field": "calSync", style: "width:100%;min-height:44px;font-size:16px;padding:8px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);margin:4px 0 2px" }, [
+    el("option", { value: "", text: `Standard (currently ${{ on: "BOTH WAYS", pull: "GHL TO TRACKER ONLY", off: "OFF" }[d.inUse.calSync] || "BOTH WAYS"})` }), el("option", { value: "on", text: "Both ways: a time or title changed here is sent to GHL" }), el("option", { value: "pull", text: "GHL to tracker only" }), el("option", { value: "off", text: "Off" })]);
+  calMode.value = d.settings.calSync || "";
+  out.appendChild(el("div", { class: "card", style: "margin:0 0 12px" }, [el("div", { style: "font-size:13px;font-weight:600", text: "Calendar sync with GHL" }), calMode, el("div", { class: "muted", style: "font-size:11.5px;line-height:1.4", text: "Whichever side changed an appointment's time or title last wins. A change made here is sent to the GHL appointment with customer notifications turned off." })]));
   const status = el("div", { style: "font-size:13px;min-height:18px;margin:6px 0" });
   const save = el("button", { class: "jc-big pri", "data-act": "shop-settings-save", style: "width:100%", text: `Save for ${d.label}`, onclick: async () => {
     save.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Saving...";
-    try { await api("/api/owner/shop-settings", { method: "PUT", body: JSON.stringify({ address: f.address.input.value, phone: f.phone.input.value, reviewLink: f.reviewLink.input.value, taxRate: f.taxRate.input.value, invoicePrefix: f.invoicePrefix.input.value, valueSync: mode.value, valueFrom: f.valueFrom.input.value }) }); status.style.color = "var(--green)"; status.textContent = "Saved. It's in use now."; }
+    try { await api("/api/owner/shop-settings", { method: "PUT", body: JSON.stringify({ address: f.address.input.value, phone: f.phone.input.value, reviewLink: f.reviewLink.input.value, taxRate: f.taxRate.input.value, invoicePrefix: f.invoicePrefix.input.value, valueSync: mode.value, valueFrom: f.valueFrom.input.value, calSync: calMode.value }) }); status.style.color = "var(--green)"; status.textContent = "Saved. It's in use now."; }
     catch (e) { status.style.color = "var(--red)"; status.textContent = e.message; }
     save.disabled = false;
   } });
@@ -4010,6 +4014,10 @@ async function renderCleanup(content) {
     const when = st.lastRunAt ? formatDateTime(st.lastRunAt) : "not yet since the last restart";
     ghlCard.appendChild(el("div", { style: "font-size:13px", "data-part": "ghl-status", text: `On. ${st.matched} of ${st.upcoming} upcoming jobs are matched to their GHL appointment. Last full check: ${when}. It also checks GHL a moment after every booking and every 10 minutes.` }));
     if (st.upcoming > 0 && st.matched === 0) ghlCard.appendChild(el("div", { style: "font-size:12.5px;color:var(--warn);margin-top:6px", text: "None of the upcoming jobs could be matched to a GHL appointment yet, so a move can't be recognised. Press Check GHL now and see if that changes." }));
+    if (st.push) {
+      const pu = st.push, bad = pu.failed || pu.error;
+      ghlCard.appendChild(el("div", { "data-part": "ghl-push", style: `font-size:13px;margin-top:6px;color:${bad ? "var(--warn)" : "var(--sub)"}`, text: st.calSync === "off" ? "Calendar sync with GHL is off." : st.calSync === "pull" ? "Calendar sync: GHL to tracker only." : `Changes made here go to GHL: ${pu.sent} sent since the last restart, ${pu.waiting} waiting${pu.failed ? `, ${pu.failed} couldn't be sent` : ""}.${pu.error ? " " + pu.error : ""}` }));
+    }
     const out = el("div", { style: "margin-top:8px;font-size:13px", "data-part": "ghl-result" });
     if (result) out.textContent = result.configured === false ? "Not set up." : `Checked ${result.checked} customer${result.checked === 1 ? "" : "s"}: ${result.titles} title${result.titles === 1 ? "" : "s"}, ${result.times} time${result.times === 1 ? "" : "s"} and ${result.calendars} calendar${result.calendars === 1 ? "" : "s"} updated, ${result.merged} moved appointment${result.merged === 1 ? "" : "s"} merged${result.mergedNames && result.mergedNames.length ? " (" + result.mergedNames.join(", ") + ")" : ""}${result.unreadable ? `. ${result.unreadable} couldn't be read from GHL and were left alone` : ""}.`;
     const btn = el("button", { class: "ghost", "data-act": "ghl-check", style: "margin-top:8px", text: "Check GHL now", onclick: async () => { btn.disabled = true; btn.textContent = "Checking GHL..."; try { const r = await api("/api/owner/ghl-heal", { method: "POST", body: "{}" }); drawGhl(await api("/api/owner/ghl-sync-status"), r); } catch (e) { btn.disabled = false; btn.textContent = "Check GHL now"; alert(e.message || "Couldn't check GHL."); } } });
@@ -4519,8 +4527,8 @@ async function renderManagerPerformance(content) {
 }
 
 // "Compare with GHL" for the day on screen: GHL's calendars against the tracker, and every reason the two counts differ. Looking changes nothing; each fix is one tap.
-const DC_LABEL = { title: "Title was changed in GHL", time: "Moved to another time or day in GHL", rescheduled: "Rescheduled in GHL, not moved here", "moved-here": "Moved onto this day in GHL", "cancelled-in-ghl": "Cancelled in GHL, still live here", "noshow-in-ghl": "Marked no-show in GHL", "cancelled-here-live-there": "Cancelled here by a person, still live in GHL", "not-in-ghl": "Linked to GHL, but GHL has no matching appointment", "missing-here": "In GHL, not in the tracker", "only-here": "Only in the tracker (added by hand, not from a GHL booking)", "redo-here": "Free redos (they live on their own calendar)", unreadable: "Couldn't read these from GHL just now" };
-const DC_ORDER = ["title", "time", "rescheduled", "moved-here", "cancelled-in-ghl", "cancelled-here-live-there", "noshow-in-ghl", "not-in-ghl", "missing-here", "only-here", "redo-here", "unreadable"];
+const DC_LABEL = { title: "Title was changed in GHL", time: "Moved to another time or day in GHL", rescheduled: "Rescheduled in GHL, not moved here", "moved-here": "Moved onto this day in GHL", "cancelled-in-ghl": "Cancelled in GHL, still live here", "noshow-in-ghl": "Marked no-show in GHL", "cancelled-here-live-there": "Cancelled here by a person, still live in GHL", "not-in-ghl": "Linked to GHL, but GHL has no matching appointment", "missing-here": "In GHL, not in the tracker", "only-here": "Only in the tracker (added by hand, not from a GHL booking)", "redo-here": "Free redos (they live on their own calendar)", "push-waiting": "Changed here, not in GHL yet", unreadable: "Couldn't read these from GHL just now" };
+const DC_ORDER = ["push-waiting", "title", "time", "rescheduled", "moved-here", "cancelled-in-ghl", "cancelled-here-live-there", "noshow-in-ghl", "not-in-ghl", "missing-here", "only-here", "redo-here", "unreadable"];
 async function showDayCompare(date, onDone, addByHand) {
   document.querySelectorAll(".dc-sheet").forEach((n) => n.remove());
   const overlay = el("div", { class: "dc-sheet", "data-part": "day-compare", style: "position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:9999;display:flex;align-items:flex-end;justify-content:center", onclick: (e) => { if (e.target === overlay) overlay.remove(); } });
@@ -4549,7 +4557,7 @@ async function showDayCompare(date, onDone, addByHand) {
       box.appendChild(el("div", { class: "muted", style: "font-size:11.5px;letter-spacing:0.04em;margin:12px 0 4px", text: `${DC_LABEL[k].toUpperCase()} (${list.length})` }));
       if (k === "missing-here" && isOwner) box.appendChild(el("button", { class: "ghost", "data-act": "dc-bring-in", style: "margin:2px 0 6px", text: "Bring them in from GHL", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Bringing them in..."; try { await api("/api/owner/missing-sweep", { method: "POST", body: JSON.stringify({ apply: true }) }); } catch (x) { /* shown again by the refresh */ } await refresh(); } }));
       list.forEach((r) => {
-        const detail = k === "title" ? `GHL now says: ${r.ghlTitle}` : k === "missing-here" ? `${when(r.ghlDate)} · ${r.ghlTitle || "no title"}` : r.ghlDate ? `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}  →  GHL: ${String(r.ghlStatus || "").toLowerCase() || "?"}, ${when(r.ghlDate)}` : `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}`;
+        const detail = k === "push-waiting" ? (r.reason || "") : k === "title" ? `GHL now says: ${r.ghlTitle}` : k === "missing-here" ? `${when(r.ghlDate)} · ${r.ghlTitle || "no title"}` : r.ghlDate ? `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}  →  GHL: ${String(r.ghlStatus || "").toLowerCase() || "?"}, ${when(r.ghlDate)}` : `Here: ${String(r.trackerStatus || "pending").replace("_", "-")}, ${when(r.trackerDate)}`;
         const mine = el("div", { "data-part": "dc-row", "data-kind": r.kind, style: "padding:8px 0;border-top:1px solid var(--border)" }, [
           el("div", { style: "font-size:13px;font-weight:500", text: k === "missing-here" ? (r.ghlTitle || "Appointment").slice(0, 70) : [r.customer, (r.car || "").slice(0, 52)].filter(Boolean).join(" · ") }),
           el("div", { class: "muted", style: "font-size:12px;margin-top:2px", text: detail })]);

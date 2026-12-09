@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-08-dupes";
+const BUILD = "2026-12-09-twoway";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -931,13 +931,13 @@ function upsertSaleFromGHL(db, { date, customerName, customerPhone, customerEmai
     sale.status = back; delete sale.preCancelStatus; lastUpsertNote.revived = true;
   }
   const prevSnap = isNew ? null : { service: sale.baseService, car: sale.car };
-  sale.date = incomingIso || sale.date || new Date().toISOString();
+  sale.date = (sale.ghlPush && incomingIso && !isNew) ? sale.date : (incomingIso || sale.date || new Date().toISOString());          // a change made here that is still on its way to GHL is not undone by GHL's message
   if (appointmentId) sale.ghlAppointmentId = String(appointmentId);
   sale.customerName = customerName || sale.customerName || "";
   sale.customerPhone = customerPhone || sale.customerPhone || "";
   sale.customerEmail = customerEmail || sale.customerEmail || "";
   sale.contactId = contactId || sale.contactId || null;
-  sale.car = sale.titleLocked ? (sale.car || car || "") : (car || sale.car || "");
+  sale.car = (sale.titleLocked || (sale.ghlPush && !isNew)) ? (sale.car || car || "") : (car || sale.car || "");
   if (prevSnap && prevSnap.car && prevSnap.car !== sale.car) logAudit(db, { auth: { label: "GHL booking message", role: "system" } }, sale, "Car/Title", prevSnap.car, sale.car);       // a booking message that carried a different title
   sale.employeeIds = matched.map((e) => e.id);
   sale.employeeNames = matched.map((e) => e.name).concat(unmatched.map((n) => n + " (unmatched)")).join(", ") || "Unassigned";
@@ -1947,7 +1947,7 @@ app.post("/api/webhook/ghl/sync", (req, res) => {
   // this job's title being edited (the same car, the same words), never over a title someone edited by hand here, and never on a cancelled job.
   let titleTook = false;
   const incomingTitle = String(syncCar || "").trim();
-  if (incomingTitle && !sale.titleLocked && sale.status !== "cancelled" && incomingTitle !== String(sale.car || "").trim() && !carsDiffer(sale.car, incomingTitle) && titlesMatch(sale.car, incomingTitle)) {
+  if (incomingTitle && !sale.titleLocked && !sale.ghlPush && sale.status !== "cancelled" && incomingTitle !== String(sale.car || "").trim() && !carsDiffer(sale.car, incomingTitle) && titlesMatch(sale.car, incomingTitle)) {
     logAudit(db, { auth: { label: "GHL sync message", role: "system" } }, sale, "Car/Title", sale.car, incomingTitle); sale.car = incomingTitle; titleTook = true;
   }
   if (basePrice !== undefined) sale.ghlValue = parseFloat(basePrice) || 0;       // kept on record only. It used to be written over the job's price, even a job that was already paid; the TITLE sets the price
@@ -3726,6 +3726,7 @@ function patchJobHandler(req, res) {
     const newTitle = req.body.car.trim();
     if (newTitle !== sale.car) {
       logAudit(db, req, sale, "Car/Title", sale.car, newTitle);
+      markTrackerEdit(db, sale, { title: sale.car });
       sale.car = newTitle;
       // A title someone corrected by hand is theirs: neither the background sync nor a later GHL event may change it back.
       // (A title picked straight from GHL's own appointment list isn't hand-typed, so it stays free to follow GHL.)
@@ -3749,6 +3750,7 @@ function patchJobHandler(req, res) {
       // forever, rather than drifting to match every future reschedule.
       if (!sale.closedAt && sale.date) sale.closedAt = sale.date;
       logAudit(db, req, sale, "Date/Time", sale.date, normalized);
+      if (normalized !== sale.date) markTrackerEdit(db, sale, { time: sale.date });
       sale.date = normalized;
     }
   }
@@ -5558,14 +5560,15 @@ async function runValueSync(force) {
   valueBusy = false; return out;
 }
 app.get("/api/owner/shop-settings", requireOwner, (req, res) => {
-  const set = shopSet(); res.json({ label: SHOP_LOCATION_LABEL, staging: STAGING, settings: { address: set.address || "", phone: set.phone || "", reviewLink: set.reviewLink || "", invoicePrefix: set.invoicePrefix || "", taxRate: set.taxRate || "", valueSync: set.valueSync || "", valueFrom: set.valueFrom || "" },
-    inUse: { address: shopAddress(), phone: shopPhone(), reviewLink: reviewLink(), invoicePrefix: invoicePrefix(), taxRate: taxRate() ? String(taxRate()) : "", valueSync: valueMode(), valueFrom: valueFromStr() },
+  const set = shopSet(); res.json({ label: SHOP_LOCATION_LABEL, staging: STAGING, settings: { address: set.address || "", phone: set.phone || "", reviewLink: set.reviewLink || "", invoicePrefix: set.invoicePrefix || "", taxRate: set.taxRate || "", valueSync: set.valueSync || "", valueFrom: set.valueFrom || "", calSync: set.calSync || "" },
+    inUse: { address: shopAddress(), phone: shopPhone(), reviewLink: reviewLink(), invoicePrefix: invoicePrefix(), taxRate: taxRate() ? String(taxRate()) : "", valueSync: valueMode(), valueFrom: valueFromStr(), calSync: calSyncModeOf(loadDB()) },
     ghlConnected: !!(GHL_API_TOKEN && GHL_LOCATION_ID), nextInvoice: `${invoicePrefix()}-${(loadDB().invoiceSeq || 1000) + 1}` });
 });
 app.put("/api/owner/shop-settings", requireOwner, (req, res) => {
-  const b = req.body || {}, clean = (v, n) => String(v == null ? "" : v).trim().slice(0, n), out = { address: clean(b.address, 160), phone: clean(b.phone, 40), reviewLink: clean(b.reviewLink, 300), taxRate: clean(b.taxRate, 8).replace(/%/g, "").trim(), invoicePrefix: clean(b.invoicePrefix, 6).toUpperCase().replace(/[^A-Z0-9]/g, ""), valueSync: clean(b.valueSync, 5).toLowerCase(), valueFrom: clean(b.valueFrom, 10) };
+  const b = req.body || {}, clean = (v, n) => String(v == null ? "" : v).trim().slice(0, n), out = { address: clean(b.address, 160), phone: clean(b.phone, 40), reviewLink: clean(b.reviewLink, 300), taxRate: clean(b.taxRate, 8).replace(/%/g, "").trim(), invoicePrefix: clean(b.invoicePrefix, 6).toUpperCase().replace(/[^A-Z0-9]/g, ""), valueSync: clean(b.valueSync, 5).toLowerCase(), valueFrom: clean(b.valueFrom, 10), calSync: clean(b.calSync, 5).toLowerCase() };
   if (out.reviewLink && !/^https:\/\/[^\s]+$/i.test(out.reviewLink)) return res.status(400).json({ error: "The review link must start with https://" });
   if (out.taxRate && !(/^\d{1,2}(\.\d{1,4})?$/.test(out.taxRate) && parseFloat(out.taxRate) <= 25)) return res.status(400).json({ error: "Sales tax must be a percent like 6.625 (0 to 25)." });
+  if (out.calSync && !["on", "pull", "off"].includes(out.calSync)) return res.status(400).json({ error: "Calendar sync must be on, pull only, or off." });
   if (out.valueSync && !["off", "log", "on"].includes(out.valueSync)) return res.status(400).json({ error: "GHL values must be off, log only, or on." });
   if (out.valueFrom && !(/^\d{4}-\d{2}-\d{2}$/.test(out.valueFrom) && !isNaN(Date.parse(out.valueFrom)))) return res.status(400).json({ error: "The start date must look like 2026-12-05." });
   const db = loadDB(), before = db.shopSettings || {}; db.shopSettings = out;
@@ -5743,7 +5746,7 @@ async function runTitleSync() {
       const events = fetched[contactId]; if (!events) continue;
       const taken = new Set();
       for (const sale of jobs) {
-        if (sale.titleLocked) continue; // edited by hand in the tracker: the tracker's title wins
+        if (sale.titleLocked || sale.ghlPush) continue; // edited by hand in the tracker, or a change still on its way to GHL: the tracker's title wins until it is sent
         const appt = appointmentForJob(sale, events, jobs, now);
         if (!appt) { ambiguous += 1; continue; } // can't tell which appointment is this job's: leave it alone
         if (appt.id) { if (taken.has(appt.id)) { ambiguous += 1; continue; } taken.add(appt.id); } // one appointment can only belong to one job
@@ -5760,7 +5763,7 @@ async function runTitleSync() {
           updated++;
         }
       }
-      const mirrored = reconcileContact(db, contactId, events); updated += mirrored.titles + mirrored.times + mirrored.calendars + mirrored.merged + mirrored.closes; if (mirrored.seen) updated += 0, db.__mirrorSeen = true;
+      const mirrored = reconcileContact(db, contactId, events); updated += mirrored.titles + mirrored.times + mirrored.calendars + mirrored.merged + mirrored.closes + mirrored.snaps + mirrored.queued; if (mirrored.seen) updated += 0, db.__mirrorSeen = true;
     } catch (e) {
       // one bad lookup shouldn't stop the whole run - just skip it and keep going
     }
@@ -6243,8 +6246,78 @@ const evCancelled = (e) => /cancel|invalid|deleted/i.test(String(e.appointmentSt
 // The GHL appointment a job belongs to. Some shops stored GHL's opportunity id in one field and the real appointment id in another (or an id with a "~" tail), so every id the job holds is tried.
 const evFor = (j, byId) => { for (const id of [j.ghlOpportunityId, j.ghlAppointmentId, String(j.ghlOpportunityId || "").split("~")[0], String(j.ghlAppointmentId || "").split("~")[0]]) { if (id && byId.has(id)) return byId.get(id); } return null; };
 const evStartMs = (e) => { const iso = normalizeDate(e.startTime); return iso ? Date.parse(iso) : NaN; };
+// ---------- Two-way calendar sync with GHL ----------
+// Each job remembers the time and title that GHL and the tracker last AGREED on (ghlSnap). From that:
+//   only GHL changed since -> the tracker follows GHL;  only the tracker changed -> the change is sent to GHL;  both changed -> whichever edit was made LAST wins.
+// A change made in the tracker is queued on the job (ghlPush) and a background sender writes it to GHL's appointment with customer notifications turned off.
+// Shop details has a switch: on (both ways), pull only (GHL -> tracker, as before), or off.
+const calSyncModeOf = (db) => { const v = String(((db && db.shopSettings) || {}).calSync || process.env.GHL_CAL_SYNC || "on").toLowerCase(); return v === "pull" || v === "off" ? v : "on"; };
+let ghlPushPending = true, ghlPushBusy = false, ghlPushBlockedUntil = 0, ghlPushNote = { at: null, sent: 0, error: "" };
+const snapSame = (field, a, b) => field === "title" ? String(a == null ? "" : a).trim() === String(b == null ? "" : b).trim() : (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 60000);
+// Called when a person changes a job's time or title in the tracker. old = { time: <the date before>, title: <the title before> } for whichever fields changed.
+function markTrackerEdit(db, sale, old) {
+  if (!sale || !(sale.ghlOpportunityId || sale.ghlAppointmentId) || !sale.contactId) return;               // a job added by hand isn't in GHL: nothing to send
+  const worked = ["arrived", "no_show", "cancelled"].includes(sale.status || "pending") || liveJobWorked(sale);
+  const sendTime = old.time !== undefined && !worked, sendTitle = old.title !== undefined && sale.status !== "cancelled";       // fixing the date of a car that already came in or was paid never moves its GHL appointment
+  if (!sendTime && !sendTitle) return;
+  if (!sale.ghlSnap) sale.ghlSnap = { title: sendTitle ? old.title : sale.car, startMs: sendTime ? Date.parse(old.time) : Date.parse(sale.date) };
+  sale.editedAt = sale.editedAt || {}; const now = Date.now();
+  if (sendTime) sale.editedAt.time = now; if (sendTitle) sale.editedAt.title = now;
+  if (calSyncModeOf(db) === "on") { sale.ghlPush = { at: now, tries: 0, next: 0, error: "", failed: false }; ghlPushPending = true; setTimeout(() => runGhlPush().catch(() => {}), 4000); }
+}
+// A queued change that has stopped being needed (GHL took the later edit, or the two sides agree again) is dropped.
+function settlePush(j) { if (j.ghlPush && j.ghlSnap && snapSame("time", Date.parse(j.date), j.ghlSnap.startMs) && snapSame("title", String(j.car || "").trim(), j.ghlSnap.title)) delete j.ghlPush; }
+// What to do with one field of a job whose GHL appointment is known: "pull" (take GHL's), "push" (send ours), or "none".
+function mergeSide(db, j, field, gVal, ev) {
+  const sKey = field === "title" ? "title" : "startMs", snap = j.ghlSnap || (j.ghlSnap = {}), sVal = snap[sKey];
+  const tVal = field === "title" ? String(j.car || "").trim() : Date.parse(j.date), push = calSyncModeOf(db) === "on";
+  if (sVal === undefined || sVal === null) { if (field === "title" && j.titleLocked && !snapSame("title", gVal, tVal)) return "none"; return snapSame(field, gVal, tVal) ? "adopt" : "pull"; }       // first look: GHL is the truth (a hand-locked title is left alone)
+  const gChanged = !snapSame(field, gVal, sVal), tChanged = !snapSame(field, tVal, sVal);
+  if (snapSame(field, gVal, tVal)) return "adopt";                                                          // they agree: just remember it
+  if (gChanged && !tChanged) return "pull";
+  if (!gChanged && tChanged) return push ? "push" : "pull";
+  if (!gChanged && !tChanged) return "adopt";
+  const gTs = Date.parse(ev.dateUpdated || ev.updatedAt || ""), tTs = (j.editedAt || {})[field];             // both changed: the later edit wins
+  return tTs && (isNaN(gTs) || tTs > gTs) ? (push ? "push" : "pull") : "pull";
+}
+async function runGhlPush() {
+  if (ghlPushBusy || !ghlConfigured() || !ghlPushPending || Date.now() < ghlPushBlockedUntil) return;
+  ghlPushBusy = true;
+  try {
+    const db0 = loadDB(); if (calSyncModeOf(db0) !== "on") { ghlPushPending = false; return; }
+    const now0 = Date.now(), due = db0.sales.filter((x) => x.ghlPush && !x.ghlPush.failed);
+    if (!due.length) { ghlPushPending = false; return; }
+    for (const s0 of due.filter((x) => (x.ghlPush.next || 0) <= now0).slice(0, 8)) {
+      const snap = s0.ghlSnap || {}, tStart = Date.parse(s0.date), car = String(s0.car || "").trim();
+      const wantTime = Number.isFinite(tStart) && snap.startMs != null && !snapSame("time", tStart, snap.startMs), wantTitle = snap.title != null && car && !snapSame("title", car, snap.title) && s0.status !== "cancelled";
+      const finish = (mut) => { const d = loadDB(), s = d.sales.find((x) => x.id === s0.id); if (!s || !s.ghlPush) return; mut(d, s); saveDB(d, true); };
+      if (!wantTime && !wantTitle) { finish((d, s) => { delete s.ghlPush; }); continue; }
+      const events = await ghlEventsFor(s0.contactId);
+      if (!events) { finish((d, s) => { s.ghlPush.next = Date.now() + 5 * 60000; s.ghlPush.error = "Couldn't read GHL just now"; }); continue; }
+      const ev = evFor(s0, new Map(events.filter((e) => e.id).map((e) => [String(e.id), e])));
+      if (!ev) { finish((d, s) => { s.ghlPush.failed = true; s.ghlPush.error = "GHL has no appointment that matches this job, so the change couldn't be sent"; }); continue; }
+      if (evCancelled(ev)) { finish((d, s) => { delete s.ghlPush; }); continue; }
+      const gStart = evStartMs(ev), gEnd = Date.parse(normalizeDate(ev.endTime) || ""), dur = Number.isFinite(gEnd) && gEnd > gStart ? gEnd - gStart : 2 * 3600000, start = wantTime ? tStart : gStart, title = wantTitle ? car : String(ev.title || car);
+      let r; try { const resp = await fetch(`${GHL_API_BASE}/calendars/events/appointments/${encodeURIComponent(ev.id)}`, { method: "PUT", headers: { Authorization: `Bearer ${GHL_API_TOKEN}`, Version: "2021-04-15", Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ ...(ev.calendarId ? { calendarId: ev.calendarId } : {}), startTime: new Date(start).toISOString(), endTime: new Date(start + dur).toISOString(), title, toNotify: false, ignoreFreeSlotValidation: true, ignoreDateRange: true }), signal: AbortSignal.timeout(15000) }); r = { ok: resp.ok, status: resp.status, data: await resp.json().catch(() => null) }; } catch (e) { r = { ok: false, status: 0, data: null }; }
+      const why = (r.data && (Array.isArray(r.data.message) ? r.data.message.join(", ") : r.data.message)) || "";
+      if (r.ok) {
+        ghlPushNote = { at: new Date().toISOString(), sent: ghlPushNote.sent + 1, error: "" };
+        finish((d, s) => { s.ghlSnap = s.ghlSnap || {}; if (wantTime) s.ghlSnap.startMs = start; if (wantTitle) s.ghlSnap.title = title;
+          logAudit(d, { auth: { label: "Auto (sent to GHL)", role: "system" } }, s, "Sent to GHL", "", [wantTime ? "time " + new Date(start).toISOString().slice(0, 16) : "", wantTitle ? "title" : ""].filter(Boolean).join(" + "));
+          if (snapSame("time", Date.parse(s.date), s.ghlSnap.startMs) && snapSame("title", String(s.car || "").trim(), s.ghlSnap.title)) delete s.ghlPush; else { s.ghlPush.tries = 0; s.ghlPush.next = 0; } });
+      } else if (r.status === 401 || r.status === 403) {
+        ghlPushBlockedUntil = Date.now() + 3600000; ghlPushNote = { ...ghlPushNote, error: "GHL refused: this shop's connection isn't allowed to edit calendar events. Turn on \"Edit calendar events\" for its private integration in GHL." };
+        finish((d, s) => { s.ghlPush.error = ghlPushNote.error; }); break;
+      } else if (r.status >= 400 && r.status < 500 && r.status !== 429) {
+        finish((d, s) => { s.ghlPush.tries = (s.ghlPush.tries || 0) + 1; s.ghlPush.error = `GHL wouldn't take the change${why ? ": " + String(why).slice(0, 120) : " (" + r.status + ")"}`; if (s.ghlPush.tries >= 4) s.ghlPush.failed = true; else s.ghlPush.next = Date.now() + Math.pow(2, s.ghlPush.tries) * 60000; });
+      } else { finish((d, s) => { s.ghlPush.next = Date.now() + 5 * 60000; s.ghlPush.error = "Couldn't reach GHL just now"; }); }
+      await new Promise((ok) => setTimeout(ok, 400));
+    }
+    ghlPushPending = loadDB().sales.some((x) => x.ghlPush && !x.ghlPush.failed);
+  } catch (e) { console.error("GHL push failed:", e.message); } finally { ghlPushBusy = false; }
+}
 function reconcileContact(db, contactId, events) {
-  const out = { titles: 0, times: 0, calendars: 0, merged: 0, seen: 0, revived: 0, closes: 0, mergedNames: [], revivedNames: [] };
+  const out = { titles: 0, times: 0, calendars: 0, merged: 0, seen: 0, revived: 0, closes: 0, snaps: 0, queued: 0, mergedNames: [], revivedNames: [] };
   if (!events || !events.length) return out;
   const byId = new Map(events.filter((e) => e.id).map((e) => [e.id, e]));
   const mine = () => db.sales.filter((s) => s.contactId === contactId && !s.isRedo);
@@ -6272,7 +6345,12 @@ function reconcileContact(db, contactId, events) {
     // The TITLE follows GHL for every job, not only open ones: the price lives in the title, and it is very often corrected after the car has arrived, been worked on or been paid. A job someone cancelled here,
     // or whose title was edited by hand in the tracker (titleLocked), is left alone. A finished job whose new title has no price keeps its price, and a title that is just the total with an upsell never becomes the base price.
     const title = String(ev.title || "").trim();
-    if (title && title !== j.car && !j.titleLocked && j.status !== "cancelled") { const was = j.car; j.car = title; applyTitleRules(db, j, { allowClosed: true, zeroWhenUnpriced: true, actor: "Auto-sync (GHL)" }); note(j, "Car/Title", was, j.car); creditFollowsTitle(db, GHL_SYNC, j, { skipWorked: true }); out.titles++; }
+    if (title && j.status !== "cancelled") {
+      const act = mergeSide(db, j, "title", title, ev);
+      if (act === "pull") { const was = j.car; j.car = title; j.titleLocked = false; applyTitleRules(db, j, { allowClosed: true, zeroWhenUnpriced: true, actor: "Auto-sync (GHL)" }); note(j, "Car/Title", was, j.car); creditFollowsTitle(db, GHL_SYNC, j, { skipWorked: true }); j.ghlSnap.title = title; settlePush(j); out.titles++; }
+      else if (act === "adopt") { if (j.ghlSnap.title !== title) { j.ghlSnap.title = title; out.snaps++; } settlePush(j); }
+      else if (act === "push" && !j.ghlPush) { j.ghlPush = { at: Date.now(), tries: 0, next: 0, error: "", failed: false }; ghlPushPending = true; out.queued++; }
+    }
     // REPAIR: an earlier version of the rule below read GHL's creation time in the wrong timezone and moved fresh bookings to the early morning. Put every such job back to the close time it had before.
     if (j.closedAtSource === "ghl-created" && !j.closedAtTzRepaired) {
       const hit = (db.auditLog || []).find((a) => a.saleId === j.id && /^Closed At \(when GHL created/.test(a.field || "") && a.oldValue);
@@ -6300,8 +6378,13 @@ function reconcileContact(db, contactId, events) {
       }
     }
     if (!open(j)) return;                                                         // the time and the calendar only move for a job that has not been worked
-    const ms = evStartMs(ev), jm = Date.parse(j.date);
-    if (!isNaN(ms) && (isNaN(jm) || Math.abs(ms - jm) > 60000)) { const was = j.date; j.date = new Date(ms).toISOString(); note(j, "Date/time", was ? String(was).slice(0, 16) : "", j.date.slice(0, 16)); out.times++; }
+    const ms = evStartMs(ev);
+    if (!isNaN(ms)) {
+      const act = mergeSide(db, j, "time", ms, ev);
+      if (act === "pull") { const was = j.date; j.date = new Date(ms).toISOString(); note(j, "Date/time", was ? String(was).slice(0, 16) : "", j.date.slice(0, 16)); j.ghlSnap.startMs = ms; settlePush(j); out.times++; }
+      else if (act === "adopt") { if (j.ghlSnap.startMs !== ms) { j.ghlSnap.startMs = ms; out.snaps++; } settlePush(j); }
+      else if (act === "push" && !j.ghlPush) { j.ghlPush = { at: Date.now(), tries: 0, next: 0, error: "", failed: false }; ghlPushPending = true; out.queued++; }
+    }
     if (ev.calendarId && ev.calendarId !== j.calendarId) {
       j.calendarId = ev.calendarId; out.calendars++;
       const mapped = db.calendarServiceMap && db.calendarServiceMap[ev.calendarId];
@@ -6327,7 +6410,7 @@ const syncTimers = new Map();
 async function syncContactNow(contactId) {
   const events = await ghlEventsFor(contactId); if (!events) return null;
   const db = loadDB(), flagBefore = !!db.ghlIdsAreAppointments, r = reconcileContact(db, contactId, events);       // load and save with nothing awaited in between
-  if (r.titles + r.times + r.calendars + r.merged + r.seen + r.revived + r.closes > 0 || !!db.ghlIdsAreAppointments !== flagBefore) saveDB(db);       // only when something changed: it used to rewrite the whole file for every customer, every pass
+  if (r.titles + r.times + r.calendars + r.merged + r.seen + r.revived + r.closes + r.snaps + r.queued > 0 || !!db.ghlIdsAreAppointments !== flagBefore) saveDB(db);       // only when something changed: it used to rewrite the whole file for every customer, every pass
   return r;
 }
 function scheduleContactSync(contactId, delayMs) {
@@ -6476,6 +6559,7 @@ app.get("/api/manager/day-compare", requireManager, async (req, res) => {
     if (e.contactId && fresh.sales.some((x) => x.contactId === e.contactId && Math.abs(Date.parse(x.date) - evStartMs(e)) < 60000)) return;
     row("missing-here", null, e, null);
   });
+  jobs.filter((x) => x.ghlPush).forEach((x) => { row("push-waiting", x, null, null); rows[rows.length - 1].reason = x.ghlPush.failed ? (x.ghlPush.error || "GHL wouldn't take the change") + ". Not retrying: fix it in GHL by hand." : (x.ghlPush.error ? x.ghlPush.error + ". Trying again." : "On its way to GHL."); });
   const dead = jobs.filter(isDead).length, redo = live.filter((x) => x.isRedo).length, byHand = live.filter((x) => !x.isRedo && !(x.ghlOpportunityId || x.ghlAppointmentId)).length;
   res.json({ configured: true, date, ghl: { active: active.length, redoCalendar: active.filter((e) => redoCals.has(String(e.calendarId))).length }, tracker: { total: jobs.length, live: live.length, deadOrCancelled: dead, redo, byHand }, rows: rows.slice(0, 80), unreadable, problems: problems.slice(0, 3), checkedAt: new Date().toISOString() });
 });
@@ -6492,7 +6576,8 @@ app.post("/api/cross-location/ghl-heal", async (req, res) => { if (!crossSecretO
 app.get("/api/cross-location/ghl-alignment", async (req, res) => { if (!crossSecretOk(req)) return res.status(401).json({ error: "Bad secret." }); res.set("Cache-Control", "no-store"); res.json(await ghlAlignmentReport()); });
 app.get("/api/owner/ghl-sync-status", requireOwner, (req, res) => {
   const db = loadDB(), openJobs = db.sales.filter((s) => s.contactId && !["arrived", "no_show", "cancelled"].includes(s.status || "pending") && Date.parse(s.date) >= Date.now() - 86400000);
-  res.json({ configured: ghlConfigured(), upcoming: openJobs.length, matched: openJobs.filter((s) => s.ghlApptSeen).length, lastRunAt: ghlLast.at, lastResult: ghlLast.result, everyMinutes: ghlEveryMinutes() });
+  const pend = db.sales.filter((s) => s.ghlPush), errs = [...new Set(pend.map((s) => s.ghlPush.error).filter(Boolean))].slice(0, 2);
+  res.json({ configured: ghlConfigured(), upcoming: openJobs.length, matched: openJobs.filter((s) => s.ghlApptSeen).length, lastRunAt: ghlLast.at, lastResult: ghlLast.result, everyMinutes: ghlEveryMinutes(), calSync: calSyncModeOf(db), push: { waiting: pend.filter((s) => !s.ghlPush.failed).length, failed: pend.filter((s) => s.ghlPush.failed).length, sent: ghlPushNote.sent, lastSentAt: ghlPushNote.at, error: ghlPushNote.error || errs[0] || "" } });
 });
 
 // Lets a manager see EXACTLY what GHL has for this job's customer, so the right title (and time) can be applied with one
@@ -7238,6 +7323,7 @@ const server = app.listen(PORT, () => {
   setInterval(runAutoMerge, 10 * 60 * 1000);
   if (MISSING_SWEEP_MS > 0) { setTimeout(() => runMissingSweep().catch((e) => console.error("missed-appointment sweep failed:", e.message)), 120 * 1000); setInterval(() => runMissingSweep().catch((e) => console.error("missed-appointment sweep failed:", e.message)), MISSING_SWEEP_MS); }
   // The full check against GHL used to run only when someone pressed "Check GHL now". It now runs by itself, so a no-show that GHL moved to a new day (which GHL never announces) comes back on its own.
+  if (ghlConfigured()) { setInterval(() => runGhlPush().catch(() => {}), 30000); setTimeout(() => runGhlPush().catch(() => {}), 20000); }          // sends changes made here to GHL's appointments
   if (ghlConfigured() && ghlEveryMinutes() > 0) { setTimeout(() => runGhlHeal().catch(() => {}), Math.min(90 * 1000, ghlEveryMinutes() * 60 * 1000)); setInterval(() => runGhlHeal().catch(() => {}), ghlEveryMinutes() * 60 * 1000); }
   // Jobs already in the tracker pick up the price their title carries right away (open, unlocked jobs only; paid and completed
   // jobs keep their price, and are listed in Cleanup if the title disagrees).
