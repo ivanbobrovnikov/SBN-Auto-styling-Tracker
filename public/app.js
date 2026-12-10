@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-09-pushnow";
+const UI_BUILD = "2026-12-09-sendstatus";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -2958,17 +2958,20 @@ async function renderOwnerSales(content) {
           el("option", { value: "__online__", text: "Online Booking (website, no rep)", ...(s.isOnlineBooking ? { selected: "true" } : {}) }),
         ]);
         const carInput = el("input", { value: s.car || "", style: "max-width:220px" });
+        const syncLine = ghlSyncLine(s);
+        const afterCardSave = async () => { let g = null; try { g = await api(`/api/manager/jobs/${s.id}/ghl-sync`); } catch (e) { /* no status: just redraw */ } if (g && (g.state === "sending" || g.state === "retrying")) { syncLine.style.color = "var(--sub)"; syncLine.textContent = "Saved. Sending to GHL..."; await syncLine.watch(s.id); await new Promise((ok) => setTimeout(ok, 2200)); } load(); };
         editToggleWrap.appendChild(el("div", { style: "border-top:0.5px solid var(--border);padding-top:8px" }, [
           el("div", { class: "muted", style: "font-size:11px;margin-bottom:4px", text: "Car / Title — GHL doesn't tell us if this gets edited after booking" }),
           el("div", { style: "display:flex;gap:6px;align-items:center;margin-bottom:10px" }, [
             carInput,
-            el("button", { class: "ghost", onclick: async () => { if (!carInput.value.trim()) return; await api(`/api/manager/jobs/${s.id}`, { method: "PATCH", body: JSON.stringify({ car: carInput.value }) }); load(); }, text: "Save" }),
+            el("button", { class: "ghost", onclick: async () => { if (!carInput.value.trim()) return; await api(`/api/manager/jobs/${s.id}`, { method: "PATCH", body: JSON.stringify({ car: carInput.value }) }); await afterCardSave(); }, text: "Save" }),
           ]),
           el("div", { class: "muted", style: "font-size:11px;margin-bottom:4px", text: "Date / time" }),
           el("div", { style: "display:flex;gap:6px;align-items:center;margin-bottom:10px" }, [
             dtInput,
-            el("button", { class: "ghost", onclick: async () => { if (!dtInput.value) return; await api(`/api/manager/jobs/${s.id}`, { method: "PATCH", body: JSON.stringify({ date: dtInput.value }) }); load(); }, text: "Save" }),
+            el("button", { class: "ghost", onclick: async () => { if (!dtInput.value) return; await api(`/api/manager/jobs/${s.id}`, { method: "PATCH", body: JSON.stringify({ date: dtInput.value }) }); await afterCardSave(); }, text: "Save" }),
           ]),
+          syncLine,
           el("div", { class: "muted", style: "font-size:11px;margin-bottom:4px", text: `Sales rep (currently: ${s.salesRepName || "Unassigned"})` }),
           el("div", {}, [
             repSelect,
@@ -4585,6 +4588,15 @@ async function showDayCompare(date, onDone, addByHand) {
 }
 
 // ---------------- Manager job-status board (used by both manager and owner) ----------------
+// Under a job's Save buttons: shows whether the change reached GHL (it goes by itself; nothing to press).
+function ghlSyncLine(s) {
+  const line = el("div", { "data-part": "ghl-job-sync", style: "font-size:11.5px;margin:-4px 0 10px;min-height:14px" });
+  const paint = (g) => { if (!g || !g.state) { line.textContent = ""; return; } const bad = g.state === "failed" || g.state === "retrying"; line.style.color = bad ? "var(--warn)" : g.state === "sent" ? "var(--green)" : "var(--sub)";
+    line.textContent = g.state === "sent" ? `✓ Sent to GHL ${g.at ? formatDateTime(g.at) : ""}` : g.state === "sending" ? "Sending to GHL..." : g.state === "retrying" ? `Not in GHL yet, trying again: ${g.error}` : `Couldn't send to GHL: ${g.error}`; };
+  paint(s.ghlSync);
+  line.watch = async (jobId) => { for (let i = 0; i < 7; i++) { await new Promise((ok) => setTimeout(ok, i ? 2000 : 5000)); let g = null; try { g = await api(`/api/manager/jobs/${jobId}/ghl-sync`); } catch (e) { return; } paint(g); if (g && g.state !== "sending") return g; } return null; };
+  return line;
+}
 function renderDayNav(onChange) {
   const dateInput = el("input", { type: "date", value: easternToday() });
   function fire() { onChange({ period: "day", date: dateInput.value }); }

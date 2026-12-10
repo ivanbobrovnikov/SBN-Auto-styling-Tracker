@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-09-pushnow";
+const BUILD = "2026-12-09-sendstatus";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -3617,7 +3617,7 @@ app.get("/api/manager/jobs", requireManager, (req, res) => {
   const cashBySale = {};
   db.cashEntries.forEach((e) => { if (e.autoFromJob && e.saleId) cashBySale[e.saleId] = (cashBySale[e.saleId] || 0) + e.amount; });
   res.json(jobs.map((s) => ({
-    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlContactUrl: ghlContactUrlFor(s), reviewLink: reviewLink(), paid: !!s.paid, receiptSentAt: s.receiptSentAt || null, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
+    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlSync: ghlSyncOf(db, s), ghlContactUrl: ghlContactUrlFor(s), reviewLink: reviewLink(), paid: !!s.paid, receiptSentAt: s.receiptSentAt || null, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
     cashPaidAmount: cashBySale[s.id] || 0, isReschedule: !!s.isReschedule, sameDayOut: sameDayOut(s), closedAtCheck: !!s.closedAtCheck,
     employeeIds: saleEmployeeIds(s), employeeNames: s.employeeNames || "Unassigned", baseService: s.baseService,
     managerHelperIds: s.managerHelperIds || [], managerHelperNames: s.managerHelperNames || "",
@@ -6302,7 +6302,7 @@ async function runGhlPush() {
       const why = (r.data && (Array.isArray(r.data.message) ? r.data.message.join(", ") : r.data.message)) || "";
       if (r.ok) {
         ghlPushNote = { at: new Date().toISOString(), sent: ghlPushNote.sent + 1, error: "" };
-        finish((d, s) => { s.ghlSnap = s.ghlSnap || {}; if (wantTime) s.ghlSnap.startMs = start; if (wantTitle) s.ghlSnap.title = title;
+        finish((d, s) => { s.ghlSentAt = new Date().toISOString(); s.ghlSnap = s.ghlSnap || {}; if (wantTime) s.ghlSnap.startMs = start; if (wantTitle) s.ghlSnap.title = title;
           logAudit(d, { auth: { label: "Auto (sent to GHL)", role: "system" } }, s, "Sent to GHL", "", [wantTime ? "time " + new Date(start).toISOString().slice(0, 16) : "", wantTitle ? "title" : ""].filter(Boolean).join(" + "));
           if (snapSame("time", Date.parse(s.date), s.ghlSnap.startMs) && snapSame("title", String(s.car || "").trim(), s.ghlSnap.title)) delete s.ghlPush; else { s.ghlPush.tries = 0; s.ghlPush.next = 0; } });
       } else if (r.status === 401 || r.status === 403) {
@@ -6316,6 +6316,13 @@ async function runGhlPush() {
     ghlPushPending = loadDB().sales.some((x) => x.ghlPush && !x.ghlPush.failed);
   } catch (e) { console.error("GHL push failed:", e.message); } finally { ghlPushBusy = false; }
 }
+// What a job card shows about the change it just sent to GHL: "sending", "sent", "failed" (with GHL's reason), or "" when the job isn't linked or sync is off.
+function ghlSyncOf(db, s) {
+  if (calSyncModeOf(db) !== "on" || !(s.ghlOpportunityId || s.ghlAppointmentId) || !s.contactId) return null;
+  if (s.ghlPush) return { state: s.ghlPush.failed ? "failed" : (s.ghlPush.error ? "retrying" : "sending"), error: s.ghlPush.error || "" };
+  return s.ghlSentAt ? { state: "sent", at: s.ghlSentAt } : { state: "" };
+}
+app.get("/api/manager/jobs/:id/ghl-sync", requireManager, (req, res) => { const db = loadDB(), s = db.sales.find((x) => x.id === req.params.id); if (!s) return res.status(404).json({ error: "Job not found." }); res.json(ghlSyncOf(db, s) || { state: "" }); });
 // "Send now": forget any wait or give-up, try every queued change once more right away, and report GHL's own answer for each job that still can't go.
 async function pushNowAndReport() {
   ghlPushBlockedUntil = 0;
