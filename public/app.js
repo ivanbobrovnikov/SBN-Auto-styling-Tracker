@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-09-sendstatus";
+const UI_BUILD = "2026-12-11-dataapi";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -3719,8 +3719,47 @@ async function renderShopSettings(content) {
   } });
   out.appendChild(save); out.appendChild(status);
   out.appendChild(serverSpeedCard());
+  out.appendChild(dataAccessCard());
 }
 // Owner > Shop details > Server speed: what is slowing this shop down, in plain words, plus the switch for live screen updates.
+// Owner > Shop details > Data access: keys for another system to READ this shop's data (it can never change anything), and the one-click "Export all data" zip.
+function dataAccessCard() {
+  const card = el("div", { class: "card", "data-part": "data-access", style: "margin:14px 0 0" }), list = el("div"), msg = el("div", { style: "font-size:12.5px;margin-top:8px;overflow-wrap:anywhere" }), fresh = el("div");
+  const say = (t, bad) => { msg.style.color = bad ? "var(--red)" : "var(--sub)"; msg.textContent = t; };
+  const when = (iso) => iso ? formatDateTime(iso) : "never";
+  const draw = async () => {
+    let r; try { r = await api("/api/owner/api-keys"); } catch (e) { list.textContent = e.message; return; }
+    list.innerHTML = "";
+    if (!r.keys.length) list.appendChild(el("div", { class: "muted", style: "font-size:12.5px", text: "No keys yet." }));
+    r.keys.forEach((k) => list.appendChild(el("div", { "data-part": "api-key", style: `border-top:1px solid var(--line);padding:8px 0;${k.revokedAt ? "opacity:.5" : ""}` }, [
+      el("div", { style: "display:flex;justify-content:space-between;gap:8px;align-items:center" }, [
+        el("div", { style: "font-weight:600;font-size:13px", text: k.name + (k.revokedAt ? " (revoked)" : "") }),
+        k.revokedAt ? null : el("button", { class: "ghost", "data-act": "api-revoke", style: "font-size:12px;padding:4px 10px;color:var(--red)", text: "Revoke", onclick: async () => { if (!confirm(`Revoke "${k.name}"? Anything using it stops working right away.`)) return; try { await api(`/api/owner/api-keys/${k.id}`, { method: "DELETE" }); fresh.innerHTML = ""; draw(); } catch (e) { say(e.message, true); } } })]),
+      el("div", { class: "muted", style: "font-size:11.5px", text: `Read only · ends ...${k.last4} · made ${when(k.createdAt)} · last used ${when(k.lastUsedAt)} · ${k.uses} calls` })])));
+    if (r.recent.length) { const rec = el("div", { class: "muted", style: "font-size:11.5px;margin-top:8px", "data-part": "api-recent" }); rec.appendChild(el("div", { style: "font-weight:600", text: "Recent calls (since the last restart)" })); r.recent.slice(0, 8).forEach((x) => rec.appendChild(el("div", { text: `${formatDateTime(x.at)} · ${x.key} · ${x.method} ${x.path} · ${x.status}` }))); list.appendChild(rec); }
+  };
+  const nameIn = el("input", { type: "text", placeholder: "Who or what will use it, e.g. Sales OS", maxlength: "40", "data-field": "api-key-name", style: "flex:1;min-width:0;min-height:40px;box-sizing:border-box" });
+  const make = el("button", { class: "primary", "data-act": "api-create", text: "Create key", onclick: async () => {
+    make.disabled = true; try { const r = await api("/api/owner/api-keys", { method: "POST", body: JSON.stringify({ name: nameIn.value }) }); nameIn.value = ""; say("");
+      fresh.innerHTML = ""; fresh.appendChild(el("div", { "data-part": "api-new-key", style: "border:1px solid var(--warn);border-radius:10px;padding:10px;margin-top:10px" }, [
+        el("div", { style: "font-size:13px;font-weight:600", text: `Key for ${r.name}: copy it now, it is not shown again` }),
+        el("div", { style: "font-family:monospace;font-size:12.5px;word-break:break-all;margin:6px 0", text: r.key }),
+        el("button", { class: "ghost", "data-act": "api-copy", text: "Copy", onclick: (e) => { navigator.clipboard && navigator.clipboard.writeText(r.key).then(() => { e.target.textContent = "Copied"; }); } })]));
+      draw(); } catch (e) { say(e.message, true); } make.disabled = false; } });
+  const exp = el("button", { class: "ghost", "data-act": "data-export", text: "Export all data (zip)", onclick: async () => {
+    exp.disabled = true; say("Building the export...");
+    try { const r = await fetch("/api/owner/data-export.zip", { credentials: "same-origin" });
+      if (!r.ok) { let m = "The export didn't work."; try { m = (await r.json()).error || m; } catch (e) { /* not json */ } throw new Error(m); }
+      const blob = await r.blob(), a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = ((r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "export.zip"; document.body.appendChild(a); a.click(); a.remove(); say("Downloaded. It has every table as CSV and JSON, a manifest and the README.");
+    } catch (e) { say(e.message, true); } exp.disabled = false; } });
+  card.appendChild(el("div", { style: "font-size:13px;font-weight:600", text: "Data access for other systems" }));
+  card.appendChild(el("div", { class: "muted", style: "font-size:12px;margin:2px 0 8px;line-height:1.45" }, [el("span", { text: `A key lets another system READ this shop's jobs, reps and outcomes. It can't change anything, and it can't reach settings, PINs, payroll or this tracker's code. Each shop has its own address and its own keys. This shop's address is ` }), el("b", { text: location.origin + "/api/v1" }), el("span", { text: ". Docs: " }), el("a", { href: "/api/v1/readme", target: "_blank", rel: "noopener", style: "color:inherit;text-decoration:underline", text: "read me" }), el("span", { text: " \u00b7 " }), el("a", { href: "/api/v1/openapi.json", target: "_blank", rel: "noopener", style: "color:inherit;text-decoration:underline", text: "OpenAPI" }), el("span", { text: ". Customer names, phones and emails are never included." })]));
+  card.appendChild(el("div", { style: "display:flex;gap:8px" }, [nameIn, make]));
+  card.appendChild(fresh); card.appendChild(list);
+  card.appendChild(el("div", { style: "margin-top:10px" }, [exp])); card.appendChild(msg);
+  draw();
+  return card;
+}
 function serverSpeedCard() {
   const body = el("div", { style: "font-size:12.5px;line-height:1.55;margin-top:8px;overflow-wrap:anywhere" });
   const btn = el("button", { class: "ghost", "data-act": "speed-check", text: "Check speed now" });

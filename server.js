@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-09-sendstatus";
+const BUILD = "2026-12-11-dataapi";
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -722,6 +722,8 @@ let lastUpsertNote = { isNew: false, revived: false };
 // Ids of appointments that were removed ON PURPOSE in the tracker (deleted, merged into another job): the missed-appointment sweep must never bring those back.
 function tombstone(db, sale, how) {
   if (!sale) return; db.ghlIgnored = db.ghlIgnored || [];
+  { const copy = JSON.parse(JSON.stringify(sale)); Object.keys(copy).forEach((k) => { if (/photo|image|signature/i.test(k)) delete copy[k]; });
+    db.deletedSales = db.deletedSales || []; db.deletedSales.unshift({ deletedAt: new Date().toISOString(), how: how || "removed", record: copy }); if (db.deletedSales.length > 3000) db.deletedSales.length = 3000; }   // the whole job is kept, so the data export can show it as deleted
   db.removedLog = db.removedLog || [];                     // the trail for "where did it go?": every job that was taken out of the tracker, how, and when
   db.removedLog.unshift({ at: new Date().toISOString(), how: how || "removed", customer: sale.customerName || "", car: sale.car || "", date: sale.date || "", status: sale.status || "pending", appt: sale.ghlOpportunityId || "", contactId: sale.contactId || "", rep: sale.salesRepName || "" });
   if (db.removedLog.length > 600) db.removedLog.length = 600;
@@ -5304,6 +5306,10 @@ const GHL_LOCATION_ID = process.env.GHL_LOCATION_ID || "";
 // Per-shop details, typed into the owner's "Shop details" screen (saved in this shop's own data, no Railway, no restart). Each falls back to the old Railway variable if the screen hasn't been filled in.
 // The test site shows clearly fake samples.
 const shopSet = () => loadDB().shopSettings || {};
+// Read-only data API (/api/v1) and the owner's "Export all" zip. Own file; see dataapi.js for exactly what it can and cannot do.
+require("./dataapi")(app, { loadDB, saveDB, requireOwner, newId, saleTotal, depositOf, saleUpsellTotal, vehicleFromTitle, salesRepCommissionForSale, easternWallClockToUTC, logAudit,
+  shop: () => ({ name: SHOP_LOCATION_LABEL, ghlLocationId: GHL_LOCATION_ID }), readme: fs.readFileSync(path.join(__dirname, "API_README.md"), "utf8") });
+
 const pickSetting = (key, envName, sample) => { const v = String(shopSet()[key] == null ? "" : shopSet()[key]).trim(); return v || String(process.env[envName] || "").trim() || (STAGING ? sample : ""); };
 const reviewLink = () => pickSetting("reviewLink", "REVIEW_LINK", "https://g.page/r/SAMPLE-ONLY/review");
 const shopAddress = () => pickSetting("address", "SHOP_ADDRESS", "123 Sample St, Sampletown");
