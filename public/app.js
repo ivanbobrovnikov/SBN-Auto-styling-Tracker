@@ -2105,6 +2105,7 @@ function renderCashEntryForm(onSaved, onMode) {
     const isDep = kind === "deposit", what = isDep ? "bank slip" : "receipt";
     let file = null, previewUrl = null, read = null, amountMode = null, category = "", paid = "card", showOther = false, details = "";
     const fileInput = el("input", { type: "file", accept: "image/*", capture: "environment", style: "display:none" });
+    const pickInput = el("input", { type: "file", accept: "image/*", style: "display:none" });   // no "capture": the phone offers its photo library / files, so a picture already taken (or a screenshot) can be used
     const typed = el("input", { type: "number", inputmode: "decimal", step: "0.01", placeholder: "0.00", style: "font-size:24px;font-weight:700;width:100%;min-height:54px" });
     const noteInput = el("input", { placeholder: isDep ? "Notes (optional)" : "e.g. towels and squeegees for the tint bay", style: "width:100%" });
     const otherSel = el("select", { style: "width:100%;margin-top:8px" }, [el("option", { value: "", text: "Pick..." }), ...["Rent & utilities", "Payroll & labor", "Marketing", "Software & fees", "Insurance & licenses", "Refunds", "Owner draw", "Other"].map((c) => el("option", { value: c, text: c }))]);
@@ -2113,27 +2114,29 @@ function renderCashEntryForm(onSaved, onMode) {
     noteInput.addEventListener("input", () => { details = noteInput.value; });
     typed.addEventListener("input", () => { errBox.textContent = ""; });
     otherSel.addEventListener("change", () => { category = otherSel.value; errBox.textContent = ""; paint(); });
-    fileInput.addEventListener("change", async () => {
-      const f = fileInput.files[0]; if (!f) return; file = f; errBox.textContent = ""; amountMode = null; typed.value = "";
+    const onPicked = async (input) => {
+      const f = input.files[0]; if (!f) return; file = f; errBox.textContent = ""; amountMode = null; typed.value = "";
       if (previewUrl) URL.revokeObjectURL(previewUrl); previewUrl = URL.createObjectURL(f); read = { status: "reading" }; paint();
       const r = await window.ReceiptReader.read(f);
       if (file !== f) return;                                     // they retook it while this was reading
       read = r.ok ? { status: "done", ...r } : { status: "failed" };
       if (!isDep && r.ok && r.suggested && !category) category = r.suggested;
       paint();
-    });
+    };
+    fileInput.addEventListener("change", () => onPicked(fileInput));
+    pickInput.addEventListener("change", () => onPicked(pickInput));
     const amountNow = () => (amountMode === "confirmed" && read && read.total) ? read.total : parseFloat(typed.value);
     function chip(text, value, on, onclick) { return el("button", { class: "tab-btn", style: `min-height:46px;font-size:13.5px;border:1px solid ${on ? "var(--acc)" : "var(--border)"};background:${on ? "var(--cardAlt)" : "transparent"};color:var(--text);${on ? "font-weight:600;" : ""}`, text, onclick }); }
     function paint() {
       body.innerHTML = "";
       // 1. photo
       const photoBox = file
-        ? el("div", { style: "display:flex;align-items:center;gap:12px;padding:10px;border:1px solid var(--green,#3ecf8e);border-radius:12px" }, [el("img", { src: previewUrl, alt: "", style: "width:62px;height:88px;object-fit:cover;border-radius:4px" }), el("div", {}, [el("div", { style: "color:var(--green,#3ecf8e);font-weight:600;margin-bottom:6px", text: "Photo attached" }), el("button", { class: "ghost", style: "font-size:13px", text: "Retake", onclick: () => fileInput.click() })])])
-        : bigBtn(isDep ? "Take a photo of the bank slip" : "Take a photo of the receipt", () => fileInput.click());
-      body.appendChild(section([label("1. Snap the " + what), photoBox, file ? null : el("div", { class: "muted", style: "font-size:12px;margin-top:6px", text: "Required. You can't save without it." }) ]));
+        ? el("div", { style: "display:flex;align-items:center;gap:12px;padding:10px;border:1px solid var(--green,#3ecf8e);border-radius:12px" }, [el("img", { src: previewUrl, alt: "", style: "width:62px;height:88px;object-fit:cover;border-radius:4px" }), el("div", {}, [el("div", { style: "color:var(--green,#3ecf8e);font-weight:600;margin-bottom:6px", text: "Photo attached" }), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [el("button", { class: "ghost", "data-act": "photo-retake", style: "font-size:13px", text: "Retake", onclick: () => fileInput.click() }), el("button", { class: "ghost", "data-act": "photo-choose-another", style: "font-size:13px", text: "Choose another", onclick: () => pickInput.click() })])])])
+        : el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:8px" }, [bigBtn("Take a photo", () => fileInput.click()), bigBtn("Choose from photos", () => pickInput.click(), "background:transparent;border:1px solid var(--border);color:var(--text)")]);
+      body.appendChild(section([label("1. Add the " + what + " photo"), photoBox, file ? null : el("div", { class: "muted", style: "font-size:12px;margin-top:6px", text: "Required. You can't save without it." }) ]));
       // 2. amount
       const amtKids = [label("2. Check the amount")];
-      if (!file) amtKids.push(el("div", { class: "muted", style: "font-size:13px", text: `Take the ${what} photo first.` }));
+      if (!file) amtKids.push(el("div", { class: "muted", style: "font-size:13px", text: `Add the ${what} photo first.` }));
       else if (read && read.status === "reading") amtKids.push(el("div", { class: "muted", style: "font-size:13px", text: `Reading the ${what}... (the first time can take 20 seconds)` }));
       else if (amountMode === "confirmed") amtKids.push(el("div", { style: "display:flex;justify-content:space-between;align-items:baseline;padding:12px;border:1px solid var(--green,#3ecf8e);border-radius:12px" }, [el("div", { style: "font-size:26px;font-weight:700", text: money(read.total) }), el("button", { class: "ghost", style: "font-size:13px", text: "Change", onclick: () => { amountMode = "typing"; typed.value = String(read.total); paint(); typed.focus(); } })]));
       else if (read && read.status === "done" && read.total && amountMode !== "typing") {
@@ -2164,7 +2167,7 @@ function renderCashEntryForm(onSaved, onMode) {
     paint();
     const save = bigBtn(isDep ? "Save deposit" : "Save expense", async () => {
       errBox.textContent = "";
-      if (!file) { errBox.textContent = `You can't save this without a ${what}. Take a photo of the ${what} first.`; return; }
+      if (!file) { errBox.textContent = `You can't save this without a ${what}. Add a photo of the ${what} first.`; return; }
       if (read && read.status === "reading") { errBox.textContent = `Still reading the ${what}. Give it a few seconds.`; return; }
       if (read && read.status === "done" && read.total && !amountMode) { errBox.textContent = "Tap \"Yes, that's right\" or \"No, I'll type it\" for the amount."; return; }
       const amt = amountNow(); if (!(amt > 0)) { errBox.textContent = "Type the amount first."; return; }
@@ -2196,7 +2199,7 @@ function renderCashEntryForm(onSaved, onMode) {
         draw(); onSaved();
       } finally { save.disabled = false; }
     });
-    return el("div", {}, [el("h3", { style: "margin:0 0 12px", text: isDep ? "Bank deposit" : "New expense" }), fileInput, body, errBox, save]);
+    return el("div", {}, [el("h3", { style: "margin:0 0 12px", text: isDep ? "Bank deposit" : "New expense" }), fileInput, pickInput, body, errBox, save]);
   }
   draw();
   return wrap;
