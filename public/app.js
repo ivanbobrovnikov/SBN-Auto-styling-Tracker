@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-11-dataapi";
+const UI_BUILD = "2026-12-18-techview";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -828,50 +828,69 @@ async function renderEmployeeTabContent(content) {
   return renderSchedule(content);
 }
 
-// Full schedule — every booked job, every employee sees the same list. Clicking any car
-// lets you log an upsell on it, regardless of whether you're the one assigned to work it.
-// Who worked the car (employeeNames) is a manager-entered record now, shown for context only.
-// No base price or total sale $ shown here — that stays owner/manager-only.
+// The tech's schedule: a strip of days with the number of cars on each, then the chosen day as a timeline (time on the left, the car on the right).
+// Only the car (year, make, model) and the time are shown: no service and no price, and the server doesn't send them either.
+// Tapping a car opens its work card: upsell, tip, notes, walk-around video. Cancelled and no-show cars stay on the list, greyed out and not counted.
 async function renderSchedule(content) {
-  const { cols, wrap, clearAll } = makeServiceColumns();
-  const emptyMsg = el("div", { class: "muted", style: "display:none", text: "Nothing booked on this day." });
-  const nav = renderDayNav((params) => load(params));
-  async function load(params) {
-    const p = params || nav.getParams();
-    const qs = new URLSearchParams(p).toString();
-    const jobs = await api(`/api/my/jobs?${qs}`);
-    clearAll();
-    emptyMsg.style.display = jobs.length === 0 ? "" : "none";
-    if (jobs.length === 0) return;
-    jobs.sort((a, b) => (a.date < b.date ? -1 : 1)).forEach((job) => {
-      const upsellList = el("div", { style: "margin-bottom:6px" }, (job.upsells || []).map((u) =>
-        el("span", { class: "pill", text: `${u.name} — ${money(u.price)} (${u.attributedToName})` })
-      ));
-      const upsellForm = renderUpsellForm(job.id, () => load());
-      const photoGrid = renderPhotoGrid(job, () => load());
-      const notesSection = renderNotesSection(job, () => load());
-      const { cardStyle, badge } = cancelledTreatment(job.status);
-      const statusLabel = job.status === "arrived" ? "Arrived" : job.status === "no_show" ? "No-show" : job.status === "cancelled" ? "Cancelled" : job.status === "unconfirmed" ? "Unconfirmed" : "Upcoming";
-      cols[serviceColumnFor(job.baseService)].appendChild(el("div", { class: "card", style: cardStyle }, [
-        el("div", { class: "row", style: "margin-bottom:8px" }, [
-          el("div", {}, [
-            el("div", { style: "font-weight:500" }, [el("span", { text: job.car }), badge]),
-            el("div", { class: "muted", text: `${formatDateTime(job.date)} · ${job.baseService || "no service set"}` }),
-            (job.customerName || job.customerPhone) ? el("div", { class: "muted", text: `${job.customerName || ""}${job.customerPhone ? " · " + job.customerPhone : ""}` }) : null,
-            el("div", { class: "muted", text: `Worked by: ${job.employeeNames}` }),
-          ]),
-          el("div", { style: "text-decoration:none", class: "muted", text: statusLabel }),
-        ]),
-        el("div", { style: "border-top:0.5px solid var(--border);padding-top:8px" }, [upsellList, upsellForm]),
-        photoGrid,
-        notesSection,
-        renderTechTipRow(job, () => load()),
-      ]));
-    });
+  const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const today = easternToday(), open = new Set();
+  let selected = today, stripStart = today, jobsNow = [];
+  const dow = (iso) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
+  const dayWord = (iso) => iso === today ? "Today" : iso === addDays(today, 1) ? "Tomorrow" : iso === addDays(today, -1) ? "Yesterday" : new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
+  const clock = (d) => new Date(d).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
+  const title = el("div", { "data-part": "tech-day-title", style: "font-size:19px;font-weight:600" }), sub = el("div", { class: "muted", "data-part": "tech-day-sub", style: "font-size:12px;min-height:15px" });
+  const arrow = (txt, label, delta) => el("button", { type: "button", class: "ghost", "data-act": delta < 0 ? "strip-prev" : "strip-next", "aria-label": label, text: txt, style: "padding:2px 14px;font-size:20px;line-height:1.2", onclick: () => { stripStart = addDays(stripStart, delta * 7); selected = stripStart; load(); } });
+  const strip = el("div", { "data-part": "tech-day-strip", style: "display:flex;gap:6px;margin-bottom:14px" }), list = el("div", { "data-part": "tech-timeline" });
+  const emptyMsg = el("div", { class: "muted", style: "display:none;padding:10px 0", text: "No cars on this day." });
+  const tag = (txt, color) => el("span", { style: `font-size:11px;padding:2px 8px;border-radius:8px;margin-right:6px;border:0.5px solid ${color};color:${color}`, text: txt });
+
+  function workCard(job) {
+    const box = el("div", { "data-part": "tech-work", style: "margin-top:10px;border-top:0.5px solid var(--border);padding-top:10px" });
+    if (job.customerName || job.customerPhone) box.appendChild(el("div", { class: "muted", text: `${job.customerName || ""}${job.customerPhone ? " \u00b7 " + job.customerPhone : ""}` }));
+    box.appendChild(el("div", { class: "muted", style: "margin-bottom:8px", text: `Worked by: ${job.employeeNames}` }));
+    box.appendChild(el("div", { style: "margin-bottom:6px" }, [
+      ...(job.myUpsells || []).map((u) => el("span", { class: "pill", text: u.name })),
+      el("span", { class: "muted", style: "font-size:12px", "data-part": "upsell-count", text: job.upsellCount ? `${job.upsellCount} upsell${job.upsellCount === 1 ? "" : "s"} logged on this car` : "No upsells logged yet" })]));
+    box.appendChild(renderUpsellForm(job.id, () => load()));
+    box.appendChild(renderPhotoGrid(job, () => load()));
+    box.appendChild(renderNotesSection(job, () => load()));
+    box.appendChild(renderTechTipRow(job, () => load()));
+    return box;
   }
-  content.appendChild(nav.el);
-  content.appendChild(wrap);
-  content.appendChild(emptyMsg);
+  function row(job, nextId) {
+    const dead = job.status === "cancelled" || job.status === "no_show", isNext = job.id === nextId, isOpen = !dead && open.has(job.id);
+    const tags = el("div", { style: "margin-top:4px" });
+    if (job.status === "arrived") tags.appendChild(tag("Arrived", "var(--green)"));
+    if (job.status === "cancelled") tags.appendChild(tag("Cancelled", "var(--red)"));
+    if (job.status === "no_show") tags.appendChild(tag("No-show", "var(--red)"));
+    if (job.status === "unconfirmed") tags.appendChild(tag("Unconfirmed", "var(--sub)"));
+    if (isNext) tags.appendChild(tag("Next up", "var(--cyan)"));
+    if (job.isMine && !dead) tags.appendChild(tag("Yours", "var(--sub)"));
+    const body = el("div", { style: "flex:1;min-width:0;border-left:2px solid " + (isNext ? "var(--cyan)" : "var(--border)") + ";padding:0 0 14px 12px" }, [
+      el("div", { class: "row", style: `justify-content:space-between;gap:8px;${dead ? "opacity:0.55;" : "cursor:pointer;"}`, ...(dead ? {} : { onclick: () => { if (open.has(job.id)) open.delete(job.id); else open.add(job.id); load(); } }), "data-act": dead ? "" : "tech-open" }, [
+        el("div", { style: "font-size:16px;font-weight:500;min-width:0;overflow-wrap:anywhere", "data-part": "tech-car", text: job.vehicle }),
+        dead ? null : el("span", { class: "muted", "aria-hidden": "true", text: isOpen ? "\u25B4" : "\u25BE" })]),
+      tags, isOpen ? workCard(job) : null]);
+    return el("div", { class: "tech-row", "data-job": job.id, style: "display:flex;gap:10px;" + (dead ? "" : "") }, [
+      el("div", { style: `width:66px;flex:none;font-size:13px;padding-top:3px;${isNext ? "color:var(--cyan);font-weight:600" : "color:var(--sub)"}${dead ? ";opacity:0.55" : ""}`, text: clock(job.date) }), body]);
+  }
+  async function load() {
+    const [counts, jobs] = await Promise.all([api(`/api/my/day-counts?from=${stripStart}&days=7`), api(`/api/my/jobs?period=day&date=${selected}`)]);
+    strip.innerHTML = "";
+    counts.forEach(({ day, count }) => { const on = day === selected;
+      strip.appendChild(el("button", { type: "button", "data-act": "strip-day", "data-day": day, "aria-pressed": on ? "true" : "false", onclick: () => { selected = day; load(); },
+        style: `flex:1;min-width:0;padding:6px 0;border-radius:10px;border:0.5px solid ${on ? "var(--cyan)" : "var(--border)"};text-align:center;cursor:pointer;background:${on ? "var(--cyanDim)" : "transparent"};color:var(--text)` },
+        [el("div", { style: "font-size:11px;color:var(--sub)", text: day === today ? "Today" : dow(day) }), el("div", { style: "font-size:17px;font-weight:600", "data-part": "strip-count", text: String(count) })])); });
+    jobsNow = jobs.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+    const counted = jobsNow.filter((j) => j.status !== "cancelled" && j.status !== "no_show"), arrived = counted.filter((j) => j.status === "arrived").length;
+    const nextJob = selected === today ? counted.find((j) => j.status !== "arrived" && Date.parse(j.date) >= Date.now() - 30 * 60000) : null;
+    title.textContent = `${dayWord(selected)}, ${counted.length} ${counted.length === 1 ? "car" : "cars"}`;
+    sub.textContent = arrived ? `${arrived} arrived` : "";
+    list.innerHTML = ""; emptyMsg.style.display = jobsNow.length ? "none" : "";
+    jobsNow.forEach((j) => list.appendChild(row(j, nextJob && nextJob.id)));
+  }
+  content.appendChild(el("div", { class: "row", style: "justify-content:space-between;align-items:flex-end;margin-bottom:10px" }, [el("div", {}, [title, sub]), el("div", { style: "display:flex;gap:4px" }, [arrow("\u2039", "Earlier days", -1), arrow("\u203A", "Later days", 1)])]));
+  content.appendChild(strip); content.appendChild(list); content.appendChild(emptyMsg);
   setLive(() => load());
   await load();
 }
@@ -2966,6 +2985,7 @@ async function renderOwnerSales(content) {
             carInput,
             el("button", { class: "ghost", onclick: async () => { if (!carInput.value.trim()) return; await api(`/api/manager/jobs/${s.id}`, { method: "PATCH", body: JSON.stringify({ car: carInput.value }) }); await afterCardSave(); }, text: "Save" }),
           ]),
+          techCarRow(s, () => load()),
           el("div", { class: "muted", style: "font-size:11px;margin-bottom:4px", text: "Date / time" }),
           el("div", { style: "display:flex;gap:6px;align-items:center;margin-bottom:10px" }, [
             dtInput,
@@ -4627,6 +4647,12 @@ async function showDayCompare(date, onDone, addByHand) {
 }
 
 // ---------------- Manager job-status board (used by both manager and owner) ----------------
+// Manager/owner: the car name a tech sees on their schedule. Blank = worked out from the title automatically (shown faintly as the example).
+function techCarRow(j, after) {
+  const input = el("input", { value: j.techCar || "", placeholder: j.techCarAuto || "Car name", maxlength: "60", "data-field": "tech-car", style: "max-width:220px" });
+  return el("div", { "data-part": "tech-car-row" }, [el("div", { class: "muted", style: "font-size:11px;margin-bottom:4px", text: "Car name techs see (blank = automatic)" }),
+    el("div", { style: "display:flex;gap:6px;align-items:center;margin-bottom:10px" }, [input, el("button", { class: "ghost", "data-act": "tech-car-save", text: "Save", onclick: async () => { await api(`/api/manager/jobs/${j.id}`, { method: "PATCH", body: JSON.stringify({ techCar: input.value }) }); after(); } })])]);
+}
 // Under a job's Save buttons: shows whether the change reached GHL (it goes by itself; nothing to press).
 function ghlSyncLine(s) {
   const line = el("div", { "data-part": "ghl-job-sync", style: "font-size:11.5px;margin:-4px 0 10px;min-height:14px" });
@@ -5480,7 +5506,7 @@ async function renderManagerJobs(content) {
                 ghlPanel.appendChild(el("div", { style: "color:var(--red);font-size:12px", text: err.message || "Couldn't reach GHL." }));
               }
             } });
-            return el("div", {}, [el("div", { style: "display:flex;align-items:center" }, [carInput, saveBtn]), ghlBtn, ghlPanel]);
+            return el("div", {}, [el("div", { style: "display:flex;align-items:center" }, [carInput, saveBtn]), techCarRow(job, () => load()), ghlBtn, ghlPanel]);
           })(),
         ]),
         el("div", { "data-part": "edit", style: "margin-bottom:10px" }, [

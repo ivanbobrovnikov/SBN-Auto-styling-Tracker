@@ -21,7 +21,15 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-11-dataapi";
+const BUILD = "2026-12-18-techview";
+const { vehicleForTech } = require("./techview");
+// The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
+const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
+function techJobView(full, s, db, myId) {
+  const mine = (s.upsells || []).filter((u) => u.employeeId === myId);
+  return { id: full.id, date: full.date, vehicle: techCarOf(db, s), status: full.status, isMine: saleEmployeeIds(s).includes(myId), customerName: full.customerName, customerPhone: full.customerPhone,
+    employeeNames: full.employeeNames, managerHelperNames: full.managerHelperNames, upsellCount: (s.upsells || []).length, myUpsells: mine.map((u) => ({ id: u.id, name: u.name })), photos: full.photos, notes: full.notes, myTips: full.myTips };
+}
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
 // tracker app uses to pull stats and push Cleanup fixes. Never used by GHL at all.
 const CROSS_LOCATION_SECRET = process.env.CROSS_LOCATION_SECRET || "change-me-cross-location";
@@ -3619,7 +3627,7 @@ app.get("/api/manager/jobs", requireManager, (req, res) => {
   const cashBySale = {};
   db.cashEntries.forEach((e) => { if (e.autoFromJob && e.saleId) cashBySale[e.saleId] = (cashBySale[e.saleId] || 0) + e.amount; });
   res.json(jobs.map((s) => ({
-    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlSync: ghlSyncOf(db, s), ghlContactUrl: ghlContactUrlFor(s), reviewLink: reviewLink(), paid: !!s.paid, receiptSentAt: s.receiptSentAt || null, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
+    id: s.id, date: s.date, customerName: s.customerName, customerPhone: s.customerPhone, car: s.car, ghlSync: ghlSyncOf(db, s), techCar: s.techCar || "", techCarAuto: techCarOf(db, { ...s, techCar: "" }), ghlContactUrl: ghlContactUrlFor(s), reviewLink: reviewLink(), paid: !!s.paid, receiptSentAt: s.receiptSentAt || null, canText: !!(STAGING || (GHL_API_TOKEN && s.contactId)),
     cashPaidAmount: cashBySale[s.id] || 0, isReschedule: !!s.isReschedule, sameDayOut: sameDayOut(s), closedAtCheck: !!s.closedAtCheck,
     employeeIds: saleEmployeeIds(s), employeeNames: s.employeeNames || "Unassigned", baseService: s.baseService,
     managerHelperIds: s.managerHelperIds || [], managerHelperNames: s.managerHelperNames || "",
@@ -3641,6 +3649,7 @@ function patchJobHandler(req, res) {
   if (req.body.status === "pending" && sale.status === "arrived" && (sale.completed || sale.paid) && !(req.body.completed === false || req.body.paid === false)) {
     return res.status(409).json({ error: "This car is already marked " + (sale.completed ? "Service done" : "Paid") + ", so it can't go back to pending. Undo " + (sale.completed ? "Service done" : "Paid") + " first if that was a mistake." });
   }
+  if (req.body.techCar !== undefined) { const v = String(req.body.techCar || "").trim().slice(0, 60); if (v) sale.techCar = v; else delete sale.techCar; }   // what techs see as the car; blank goes back to automatic
   // "This is a reschedule, not a new close": keeps the job out of closing activity (the audit, the rep tracker's
   // closes, Statistics) while leaving it fully in payroll. Owner only, and always logged.
   // "Count it anyway": the owner overrides the same-day rule for ONE deal (for example the customer did come in and nobody marked it). Nothing is ever hidden without a way back.
@@ -3985,10 +3994,10 @@ app.delete("/api/sales/:saleId/upsells/:upsellId", requireEmployee, (req, res) =
 app.get("/api/my/jobs", requireEmployee, (req, res) => {
   const db = loadDB();
   const { start, end } = dateRangeFor(req.query);
-  const myId = req.auth.id;
+  const myId = req.auth.id, isTech = req.auth.role === "employee";   // a tech gets a trimmed copy: no title, service, price or upsell price (see techJobView)
   const jobs = db.sales
     .filter((s) => inRange(s.date, start, end))
-    .map((s) => ({
+    .map((s) => { const full = {
       id: s.id,
       date: s.date,
       car: s.car,
@@ -4006,10 +4015,18 @@ app.get("/api/my/jobs", requireEmployee, (req, res) => {
       // A tech sees ONLY a tip they logged themselves a moment ago (so they can take back a mis-tap). Other people's tips, and who got what, stay private.
       myTips: db.tips.filter((t) => t.saleId === s.id && t.loggedById === myId && t.loggedByRole === req.auth.role && Date.now() - Date.parse(t.timestamp) <= TIP_SELF_UNDO_MS).map((t) => ({ id: t.id, amount: t.amount, timestamp: t.timestamp })),
       // basePrice and total sale $ intentionally NOT sent to employees
-    }));
+    }; return isTech ? techJobView(full, s, db, myId) : full; });
   res.json(jobs);
 });
 
+// How many cars are on each of the next days, for the tech's day strip. Counts only: cancelled and no-show cars are left out.
+app.get("/api/my/day-counts", requireEmployee, (req, res) => {
+  const fmt = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), todayMs = Date.now();
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || "")) ? String(req.query.from) : fmt(todayMs), n = Math.min(14, Math.max(1, parseInt(req.query.days, 10) || 7));
+  const start = Date.parse(from + "T12:00:00Z"), days = Array.from({ length: n }, (_, i) => fmt(start + i * 86400000)), counts = Object.fromEntries(days.map((d) => [d, 0]));
+  loadDB().sales.forEach((s) => { if (s.status === "cancelled" || s.status === "no_show") return; const t = Date.parse(s.date); if (isNaN(t)) return; const d = fmt(t); if (d in counts) counts[d] += 1; });
+  res.json(days.map((d) => ({ day: d, count: counts[d] })));
+});
 app.get("/api/my/performance", requireEmployee, (req, res) => {
   const db = loadDB();
   const employeeId = req.auth.role === "owner" && req.query.employeeId ? req.query.employeeId : req.auth.id;
@@ -4402,7 +4419,7 @@ app.get("/api/owner/sales", requireOwner, (req, res) => {
   const db = loadDB();
   const { start, end } = dateRangeFor(req.query);
   const sales = db.sales.filter((s) => inRange(s.date, start, end));
-  res.json(sales.map((s) => ({ ...s, total: saleTotal(s), upsellTotal: saleUpsellTotal(s), upsells: resolveUpsellNames(s.upsells, db) })));
+  res.json(sales.map((s) => ({ ...s, total: saleTotal(s), upsellTotal: saleUpsellTotal(s), techCarAuto: techCarOf(db, { ...s, techCar: "" }), upsells: resolveUpsellNames(s.upsells, db) })));
 });
 
 // Serviced Cars — only jobs actually marked Service Complete, regardless of payment status.
