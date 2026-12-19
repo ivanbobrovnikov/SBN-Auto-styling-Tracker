@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-18-techview";
+const UI_BUILD = "2026-12-19-techcolumns";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -834,7 +834,7 @@ async function renderEmployeeTabContent(content) {
 async function renderSchedule(content) {
   const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
   const today = easternToday(), open = new Set();
-  let selected = today, stripStart = today, jobsNow = [];
+  let selected = today, stripStart = today, jobsNow = [], nextIdNow = null;
   const dow = (iso) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
   const dayWord = (iso) => iso === today ? "Today" : iso === addDays(today, 1) ? "Tomorrow" : iso === addDays(today, -1) ? "Yesterday" : new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
   const clock = (d) => new Date(d).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
@@ -857,22 +857,27 @@ async function renderSchedule(content) {
     box.appendChild(renderTechTipRow(job, () => load()));
     return box;
   }
-  function row(job, nextId) {
+  // One car as a small card inside its column: time on top, car under it. Tapping it opens the work card in a full-width panel under the columns (a half-width column is too narrow for photos and notes).
+  function card(job, nextId) {
     const dead = job.status === "cancelled" || job.status === "no_show", isNext = job.id === nextId, isOpen = !dead && open.has(job.id);
-    const tags = el("div", { style: "margin-top:4px" });
+    const tags = el("div", { style: "margin-top:4px;display:flex;flex-wrap:wrap;gap:4px 0" });
     if (job.status === "arrived") tags.appendChild(tag("Arrived", "var(--green)"));
     if (job.status === "cancelled") tags.appendChild(tag("Cancelled", "var(--red)"));
     if (job.status === "no_show") tags.appendChild(tag("No-show", "var(--red)"));
     if (job.status === "unconfirmed") tags.appendChild(tag("Unconfirmed", "var(--sub)"));
     if (isNext) tags.appendChild(tag("Next up", "var(--cyan)"));
     if (job.isMine && !dead) tags.appendChild(tag("Yours", "var(--sub)"));
-    const body = el("div", { style: "flex:1;min-width:0;border-left:2px solid " + (isNext ? "var(--cyan)" : "var(--border)") + ";padding:0 0 14px 12px" }, [
-      el("div", { class: "row", style: `justify-content:space-between;gap:8px;${dead ? "opacity:0.55;" : "cursor:pointer;"}`, ...(dead ? {} : { onclick: () => { if (open.has(job.id)) open.delete(job.id); else open.add(job.id); load(); } }), "data-act": dead ? "" : "tech-open" }, [
-        el("div", { style: "font-size:16px;font-weight:500;min-width:0;overflow-wrap:anywhere", "data-part": "tech-car", text: job.vehicle }),
-        dead ? null : el("span", { class: "muted", "aria-hidden": "true", text: isOpen ? "\u25B4" : "\u25BE" })]),
-      tags, isOpen ? workCard(job) : null]);
-    return el("div", { class: "tech-row", "data-job": job.id, style: "display:flex;gap:10px;" + (dead ? "" : "") }, [
-      el("div", { style: `width:66px;flex:none;font-size:13px;padding-top:3px;${isNext ? "color:var(--cyan);font-weight:600" : "color:var(--sub)"}${dead ? ";opacity:0.55" : ""}`, text: clock(job.date) }), body]);
+    return el("div", { class: "tech-row", "data-job": job.id, "data-line": job.line, ...(dead ? {} : { "data-act": "tech-open" }),
+      ...(dead ? {} : { onclick: () => { if (open.has(job.id)) open.delete(job.id); else open.add(job.id); load(); } }),
+      style: `padding:8px 10px;margin-bottom:8px;border-radius:10px;border:0.5px solid ${isOpen || isNext ? "var(--cyan)" : "var(--border)"};background:${isOpen ? "var(--cyanDim)" : "transparent"};${dead ? "opacity:0.55;" : "cursor:pointer;"}` }, [
+      el("div", { style: `font-size:12px;${isNext ? "color:var(--cyan);font-weight:600" : "color:var(--sub)"}`, "data-part": "tech-time", text: clock(job.date) }),
+      el("div", { style: "font-size:15px;font-weight:500;overflow-wrap:anywhere;margin-top:1px", "data-part": "tech-car", text: job.vehicle }), tags]);
+  }
+  function column(label, color, jobs, key) {
+    const live = jobs.filter((j) => j.status !== "cancelled" && j.status !== "no_show").length;
+    return el("div", { "data-part": "tech-col", "data-col": key, style: "flex:1;min-width:0" }, [
+      el("div", { style: `font-size:12px;font-weight:600;letter-spacing:0.03em;color:${color};border-bottom:2px solid ${color};padding-bottom:5px;margin-bottom:8px`, "data-part": "tech-col-head", text: `${label} (${live})` }),
+      ...(jobs.length ? [] : [el("div", { class: "muted", style: "font-size:13px;padding:4px 2px", text: "None" })]), ...jobs.map((j) => card(j, nextIdNow))]);
   }
   async function load() {
     const [counts, jobs] = await Promise.all([api(`/api/my/day-counts?from=${stripStart}&days=7`), api(`/api/my/jobs?period=day&date=${selected}`)]);
@@ -886,8 +891,15 @@ async function renderSchedule(content) {
     const nextJob = selected === today ? counted.find((j) => j.status !== "arrived" && Date.parse(j.date) >= Date.now() - 30 * 60000) : null;
     title.textContent = `${dayWord(selected)}, ${counted.length} ${counted.length === 1 ? "car" : "cars"}`;
     sub.textContent = arrived ? `${arrived} arrived` : "";
+    nextIdNow = nextJob ? nextJob.id : null;
     list.innerHTML = ""; emptyMsg.style.display = jobsNow.length ? "none" : "";
-    jobsNow.forEach((j) => list.appendChild(row(j, nextJob && nextJob.id)));
+    if (jobsNow.length) {
+      const by = (k) => jobsNow.filter((j) => j.line === k), other = by("other");
+      list.appendChild(el("div", { style: "display:flex;gap:10px;align-items:flex-start" }, [column("CERAMIC COATING", "var(--cyan)", by("ceramic"), "ceramic"), column("WINDOW TINT", "var(--amber)", by("tint"), "tint")]));
+      if (other.length) list.appendChild(el("div", { style: "margin-top:6px" }, [column("OTHER", "var(--sub)", other, "other")]));
+      jobsNow.filter((j) => open.has(j.id) && j.status !== "cancelled" && j.status !== "no_show").forEach((j) => list.appendChild(el("div", { "data-part": "tech-detail", style: "margin-top:10px;padding:10px 12px;border:0.5px solid var(--cyan);border-radius:12px" }, [
+        el("div", { class: "row", style: "justify-content:space-between;gap:8px" }, [el("div", { style: "font-size:16px;font-weight:600;min-width:0;overflow-wrap:anywhere", text: `${clock(j.date)} \u00b7 ${j.vehicle}` }), el("button", { type: "button", class: "ghost", "data-act": "tech-close", text: "Close", style: "font-size:13px", onclick: () => { open.delete(j.id); load(); } })]), workCard(j)])));
+    }
   }
   content.appendChild(el("div", { class: "row", style: "justify-content:space-between;align-items:flex-end;margin-bottom:10px" }, [el("div", {}, [title, sub]), el("div", { style: "display:flex;gap:4px" }, [arrow("\u2039", "Earlier days", -1), arrow("\u203A", "Later days", 1)])]));
   content.appendChild(strip); content.appendChild(list); content.appendChild(emptyMsg);

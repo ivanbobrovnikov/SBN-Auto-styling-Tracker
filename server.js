@@ -21,13 +21,15 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-18-techview";
+const BUILD = "2026-12-19-techcolumns";
 const { vehicleForTech } = require("./techview");
 // The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
 const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
+// Which column a car goes in on the tech schedule: "ceramic", "tint" or "other" (PPF, or a booking whose service isn't known). Only this label leaves the server, never the service text or the price.
+const techLineOf = (s) => { const a = serviceLine(s.baseService); if (a === "ceramic" || a === "tint") return a; const t = String(s.car || "").toLowerCase(); if (/ceramic|coating|\bcoat\b/.test(t)) return "ceramic"; if (/tint/.test(t)) return "tint"; return "other"; };
 function techJobView(full, s, db, myId) {
   const mine = (s.upsells || []).filter((u) => u.employeeId === myId);
-  return { id: full.id, date: full.date, vehicle: techCarOf(db, s), status: full.status, isMine: saleEmployeeIds(s).includes(myId), customerName: full.customerName, customerPhone: full.customerPhone,
+  return { id: full.id, date: full.date, vehicle: techCarOf(db, s), line: techLineOf(s), status: full.status, isMine: saleEmployeeIds(s).includes(myId), customerName: full.customerName, customerPhone: full.customerPhone,
     employeeNames: full.employeeNames, managerHelperNames: full.managerHelperNames, upsellCount: (s.upsells || []).length, myUpsells: mine.map((u) => ({ id: u.id, name: u.name })), photos: full.photos, notes: full.notes, myTips: full.myTips };
 }
 // Separate from WEBHOOK_SECRET - protects the read/write endpoints the combined sales rep
