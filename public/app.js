@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-19-techcolumns";
+const UI_BUILD = "2026-12-19-upsellcards";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -4974,6 +4974,8 @@ async function renderManagerJobs(content) {
 
   // ---------- columns ----------
   const columnOf = (j) => (j.status === "no_show" || j.status === "cancelled") ? "out" : (j.completed && (j.paid || j.noPaymentNeeded)) ? "done" : j.status === "arrived" ? "here" : "coming";
+  // "Nano film $120 · Visor strip $40": each upsell on the car with its price (who sold it is on the full card).
+  const upsellLine = (job) => (job.upsells || []).length ? el("div", { "data-part": "card-upsells", style: "font-size:12px;color:var(--green);margin-top:5px;overflow-wrap:anywhere", text: "Upsold: " + job.upsells.map((u) => `${u.name} ${money(Number(u.price) || 0)}`).join(" \u00b7 ") }) : null;
   const jobTags = (job, withStatus) => {
     const d = new Date(job.date);
     const tag = (text, color) => el("span", { class: "appt-tag", style: `border-color:${color};color:${color}`, text });
@@ -4985,6 +4987,7 @@ async function renderManagerJobs(content) {
     if (job.completed) out.push(tag("DONE", "var(--green)"));
     if (job.isRedo) out.push(tag("REDO", "var(--cyan)"));
     if ((job.tips || []).length) out.push(tag("TIPS " + money(job.tips.reduce((t, x) => t + (Number(x.amount) || 0), 0)), "var(--cyan)"));
+    if ((job.upsells || []).length) out.push(tag("UPSOLD " + money(job.upsellTotal != null ? job.upsellTotal : job.upsells.reduce((t, u) => t + (Number(u.price) || 0), 0)), "var(--green)"));   // what was sold on this car, so the owner needn't open the card
     if (job.closedAtCheck) out.push(tag("⚠ CHECK CLOSE TIME", "var(--amber)"));   // a second car re-created without a real close time: set the true one in Commission Audit
     if (job.paid) out.push(tag("PAID", "var(--green)"));
     else if (job.unpriced) out.push(tag("$0: NO PRICE IN TITLE", "var(--amber)"));   // an add-on appointment: the price lives on the main job
@@ -5054,6 +5057,7 @@ async function renderManagerJobs(content) {
       el("div", { class: "jb-title", style: "font-weight:500;margin:2px 0", text: job.car || "(no title)" }),
       el("div", { class: "muted", style: "font-size:12px", text: [job.customerName, job.employeeNames && job.employeeNames !== "Unassigned" ? job.employeeNames : null, serviceShort].filter(Boolean).join(" · ") }),
       el("div", { style: "display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:6px" }, [...jobTags(job, kind === "row"), (tipBtn || quick) ? el("span", { style: "margin-left:auto;display:flex;gap:6px" }, [tipBtn, quick]) : null]),
+      upsellLine(job),
       tipBox,
     ]);
     card.addEventListener("click", () => select(job.id));
@@ -5089,6 +5093,7 @@ async function renderManagerJobs(content) {
         ]),
       ]),
       el("div", { style: "display:flex;gap:5px;flex-wrap:wrap;margin-top:6px" }, jobTags(job, true)),
+      upsellLine(job),
     ]);
     const sec = (tab, children) => el("div", { "data-tab": tab, class: "jp-sec" }, children);
     const editGroup = el("div", { class: "jp-editgroup" + (editOpen.has(job.id) ? " open" : "") }, part("edit"));

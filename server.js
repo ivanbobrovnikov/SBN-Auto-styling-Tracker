@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-19-techcolumns";
+const BUILD = "2026-12-19-upsellcards";
 const { vehicleForTech } = require("./techview");
 // The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
 const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
