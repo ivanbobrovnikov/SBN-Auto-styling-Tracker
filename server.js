@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-19-techcolumns";
+const BUILD = "2026-12-22-invnolink";
 const { vehicleForTech } = require("./techview");
 // The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
 const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
@@ -1891,12 +1891,13 @@ app.post("/api/manager/jobs/:id/invoice-send", requireManager, async (req, res) 
   const inv = { token: prior ? prior.token : crypto.randomBytes(12).toString("hex"), no: prior ? prior.no : null, createdAt: prior ? prior.createdAt : now,
     customerName: sale.customerName || "", customerPhone: sale.customerPhone || "", serviceDate: sale.date, vehicle, service, details, base: d.base, upsells: d.upsells, total: d.total, deposit: d.deposit, paidToday: d.paidToday, method: d.method, ...invoiceTax(invoiceTaxable(db, sale, d.total)) };
   const url = `${process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, "") : (String(req.get("x-forwarded-proto") || req.protocol).split(",")[0] + "://" + req.get("host"))}/invoice/${inv.token}`;
-  const first = String(sale.customerName || "").trim().split(/\s+/)[0], text = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling! Here is your invoice: ${url}`;
-  if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text: text + (buildInvoicePdf ? " [PDF attached]" : ""), at: now, status: "delivered", by: who }; t.push(m); inv.attached = !!buildInvoicePdf; sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url, attached: !!buildInvoicePdf }); }
+  // With the PDF attached the text carries NO link (the link is the hosting address, which looks ugly). The link only goes out if the PDF couldn't be attached, so the customer always gets their invoice some way.
+  const first = String(sale.customerName || "").trim().split(/\s+/)[0], hi = `Hi${first ? " " + first : ""}, thank you for choosing SBN Auto Styling!`, text = `${hi} Here is your invoice: ${url}`, textWithPdf = `${hi} Your invoice is attached.`;
+  if (STAGING) { if (!inv.no) inv.no = `${invoicePrefix()}-${db.invoiceSeq = (db.invoiceSeq || 1000) + 1}`; const t = fakeThread(db, sale); const m = { id: "f" + Date.now(), dir: "out", text: buildInvoicePdf ? textWithPdf + " [PDF attached]" : text, at: now, status: "delivered", by: who }; t.push(m); inv.attached = !!buildInvoicePdf; sale.invoice = inv; sale.receiptSentAt = now; sale.receiptSentBy = who; saveDB(db); return res.json({ ok: true, sentAt: now, link: url, attached: !!buildInvoicePdf }); }
   try {
     // The text carries the link AND the PDF as an attachment. If GHL or the carrier won't take the attachment, the same text goes without it so the customer still gets the link.
     const pdfUrl = buildInvoicePdf ? url.replace(/\/invoice\/[a-f0-9]+$/, `/invoice-file/${inv.token}.pdf`) : "";
-    let attached = false, r = pdfUrl ? await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text, attachments: [pdfUrl] }) : { ok: false, status: 0 };
+    let attached = false, r = pdfUrl ? await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: textWithPdf, attachments: [pdfUrl] }) : { ok: false, status: 0 };
     if (r.ok) attached = true;
     else if (r.status === 401 || r.status === 403) return res.status(502).json({ error: chatProblem(r) });
     else r = await ghlConv("/conversations/messages", "POST", { type: "SMS", contactId: sale.contactId, message: text });
