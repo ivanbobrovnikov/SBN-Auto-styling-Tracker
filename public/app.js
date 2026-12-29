@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-29-clover2";
+const UI_BUILD = "2026-12-29-clover3";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -2470,6 +2470,7 @@ async function renderMoneyDash(content) {
   const usd = (n) => (n == null ? "\u2014" : money(n)), signed = (n) => (n == null ? "\u2014" : n === 0 ? money(0) : (n > 0 ? "+" : "\u2212") + money(Math.abs(n)));
   const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) : "no time");
   const clockMs = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
+  const bookedNote = (r) => (r && r.paidOnAnotherDay ? `car booked ${dayName(r.apptDay)}` : "");
   const dayName = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
   const tile = (label, value, color, note) => el("div", { class: "card", style: "margin:0;padding:10px 12px;flex:1 1 140px;min-width:130px" }, [el("div", { class: "muted", style: "font-size:12px", text: label }), el("div", { style: `font-size:20px;font-weight:700;${color ? "color:" + color : ""}`, text: value }), note ? el("div", { class: "muted", style: "font-size:11.5px", text: note }) : null]);
   async function load() {
@@ -2522,10 +2523,10 @@ async function renderMoneyDash(content) {
       const m = d.match, bad = !d.matches;
       box.appendChild(el("div", { "data-part": "day-verdict", style: `padding:8px 11px;border-radius:10px;font-weight:600;font-size:14px;border:0.5px solid ${bad ? "var(--red)" : "var(--green)"};color:${bad ? "var(--red)" : "var(--green)"}`, text: bad ? `Clover ${money(d.clover.net)} vs tracker ${money(d.tracker.cardTotal)}: ${d.diff > 0 ? money(d.diff) + " more" : money(-d.diff) + " less"} on Clover` : `Matches: ${money(d.clover.net)}` }));
       section(`Clover payments with no card job (${m.cloverOnly.length})`, m.cloverOnly.length ? "var(--red)" : "var(--green)", m.cloverOnly.map((c) => line(`${clockMs(c.at)} \u00B7 Clover card payment`, money(c.amount), "var(--red)", c.tip ? `tip ${money(c.tip)} not included` : "")), "None. Every Clover card payment has a job.");
-      section(`Jobs marked card with no Clover payment (${m.trackerOnly.length})`, m.trackerOnly.length ? "var(--red)" : "var(--green)", m.trackerOnly.map((r) => line(`${r.car || "Job"}${r.customer ? " \u00B7 " + r.customer : ""}`, money(r.amount), "var(--red)", `marked paid ${r.at ? clock(r.at) : "(time not recorded)"}${r.by ? " by " + r.by : ""}`)), "None. Every card job has a Clover payment.");
-      section(`Matched (${m.matched.length})`, "var(--sub)", m.matched.map((x) => line(`${x.job.car || "Job"}${x.job.customer ? " \u00B7 " + x.job.customer : ""}`, money(x.clover.amount), x.close ? "var(--warn)" : "", `Clover ${clockMs(x.clover.at)}${x.minutesApart != null ? ` \u00B7 marked paid ${clock(x.job.at)}${x.job.by ? " by " + x.job.by : ""} (${x.minutesApart} min apart)` : " \u00B7 marked paid before times were kept"}${x.close ? ` \u00B7 amount differs by ${money(Math.abs(x.amountDiff))}` : ""}`)), "Nothing matched yet.");
+      section(`Jobs marked card with no Clover payment (${m.trackerOnly.length})`, m.trackerOnly.length ? "var(--red)" : "var(--green)", m.trackerOnly.map((r) => line(`${r.car || "Job"}${r.customer ? " \u00B7 " + r.customer : ""}`, money(r.amount), "var(--red)", [`marked paid ${r.at ? clock(r.at) : "(time not recorded)"}${r.by ? " by " + r.by : ""}`, bookedNote(r)].filter(Boolean).join(" \u00B7 "))), "None. Every card job has a Clover payment.");
+      section(`Matched (${m.matched.length})`, "var(--sub)", m.matched.map((x) => line(`${x.job.car || "Job"}${x.job.customer ? " \u00B7 " + x.job.customer : ""}`, money(x.clover.amount), x.close ? "var(--warn)" : "", `Clover ${clockMs(x.clover.at)}${x.minutesApart != null ? ` \u00B7 marked paid ${clock(x.job.at)}${x.job.by ? " by " + x.job.by : ""} (${x.minutesApart} min apart)` : " \u00B7 marked paid before times were kept"}${x.close ? ` \u00B7 amount differs by ${money(Math.abs(x.amountDiff))}` : ""}${bookedNote(x.job) ? " \u00B7 " + bookedNote(x.job) : ""}`)), "Nothing matched yet.");
     }
-    section(`Everything the tracker has paid that day (${pay.length})`, "var(--sub)", pay.map((r) => line(`${r.at ? clock(r.at) : "no time"} \u00B7 ${r.method === "card" ? "Card" : "Cash"} \u00B7 ${r.car || "Job"}`, money(r.amount), "", [r.customer, r.by ? "marked by " + r.by : ""].filter(Boolean).join(" \u00B7 "))), "No paid jobs that day.");
+    section(`Everything the tracker has paid that day (${pay.length})`, "var(--sub)", pay.map((r) => line(`${r.at ? clock(r.at) : "no time"} \u00B7 ${r.method === "card" ? "Card" : "Cash"} \u00B7 ${r.car || "Job"}`, money(r.amount), "", [r.customer, r.by ? "marked by " + r.by : "", bookedNote(r)].filter(Boolean).join(" \u00B7 "))), "No paid jobs that day.");
   }
   load();
 }

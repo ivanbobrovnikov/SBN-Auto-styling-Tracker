@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-29-clover2";
+const BUILD = "2026-12-29-clover3";
 const { vehicleForTech } = require("./techview");
 // The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
 const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
@@ -5615,24 +5615,27 @@ app.put("/api/owner/shop-settings", requireOwner, (req, res) => {
 const clover = require("./clover");
 const cloverCfg = () => { const c = loadDB().clover || {}; return { merchantId: String(c.merchantId || "").trim(), token: String(c.token || "").trim() }; };
 const cloverReady = () => { const c = cloverCfg(); return !!(c.merchantId && c.token); };
-// What the tracker says was paid that day (by the day of the appointment), one row per payment: a card part and/or a cash part for each paid job. `at` is when it was marked paid (null for jobs paid before
-// the tracker started keeping that time). The card part is the balance paid at the shop (total minus any deposit taken earlier, minus the cash part of a "both" job).
-const dayOfSaleET = (x) => (x.date ? EASTERN_DAY_FMT.format(new Date(x.date)) : "");
-function trackerPaymentsDay(db, date) {
+// What the tracker says was paid, one row per payment: a card part and/or a cash part for each paid job. A payment belongs to the day it was MARKED PAID, not the day of the appointment, because a car
+// (a ceramic coating, say) is often finished one day and picked up and paid for another. `at` is the time it was marked paid. Jobs paid before the tracker kept that time have no `at`, so they stay on
+// the day of their appointment. The card part is the balance paid at the shop (total minus any deposit taken earlier, minus the cash part of a "both" job).
+function trackerPaymentRows(db) {
   const rows = [];
   db.sales.forEach((x) => {
-    if (!x.paid || dayOfSaleET(x) !== date || x.status === "cancelled" || x.status === "no_show") return;
+    if (!x.paid || x.status === "cancelled" || x.status === "no_show") return;
     const due = balanceDueOf(x), cashEntry = (db.cashEntries || []).find((e) => e.autoFromJob && e.saleId === x.id && e.type === "cashIn");
     const cashPart = x.paymentMethod === "cash" ? (cashEntry ? Number(cashEntry.amount) || 0 : due) : x.paymentMethod === "both" ? (cashEntry ? Number(cashEntry.amount) || 0 : 0) : 0;
     const cardPart = x.paymentMethod === "cash" ? 0 : Math.max(0, Math.round((due - cashPart) * 100) / 100);
-    const base = { saleId: x.id, car: x.car || "", customer: x.customerName || "", by: x.paidBy || "", deposit: depositOf(x) };
-    if (cardPart > 0) rows.push({ ...base, method: "card", amount: cardPart, at: x.paidCardAt || (x.paymentMethod === "card" ? x.paidAt : null) || null });
-    if (cashPart > 0) rows.push({ ...base, method: "cash", amount: Math.round(cashPart * 100) / 100, at: x.paidCashAt || (cashEntry && cashEntry.timestamp) || (x.paymentMethod === "cash" ? x.paidAt : null) || null });
+    const base = { saleId: x.id, car: x.car || "", customer: x.customerName || "", by: x.paidBy || "", deposit: depositOf(x), apptDay: dayOfSaleET(x) };
+    const put = (method, amount, at) => rows.push({ ...base, method, amount, at: at || null, day: at ? EASTERN_DAY_FMT.format(new Date(at)) : base.apptDay, paidOnAnotherDay: !!at && EASTERN_DAY_FMT.format(new Date(at)) !== base.apptDay });
+    if (cardPart > 0) put("card", cardPart, x.paidCardAt || (x.paymentMethod === "card" ? x.paidAt : null));
+    if (cashPart > 0) put("cash", Math.round(cashPart * 100) / 100, x.paidCashAt || (cashEntry && cashEntry.timestamp) || (x.paymentMethod === "cash" ? x.paidAt : null));
   });
-  return rows.sort((a, b) => String(a.at || "9").localeCompare(String(b.at || "9")));
+  return rows.filter((r) => r.day).sort((a, b) => String(a.at || "9").localeCompare(String(b.at || "9")));
 }
-function trackerCardDay(db, date) {
-  const rows = trackerPaymentsDay(db, date), card = rows.filter((r) => r.method === "card");
+const dayOfSaleET = (x) => (x.date ? EASTERN_DAY_FMT.format(new Date(x.date)) : "");
+function trackerPaymentsDay(db, date, all) { return (all || trackerPaymentRows(db)).filter((r) => r.day === date); }
+function trackerCardDay(db, date, all) {
+  const rows = trackerPaymentsDay(db, date, all), card = rows.filter((r) => r.method === "card");
   return { cardTotal: Math.round(card.reduce((t, r) => t + r.amount, 0) * 100) / 100, jobs: card.length, cashJobs: rows.filter((r) => r.method === "cash").length, depositsOnThoseJobs: Math.round(card.reduce((t, r) => t + r.deposit, 0) * 100) / 100 };
 }
 // Pair each Clover card payment with a tracker card payment: same amount first (nearest in time wins when several are the same), then amounts within $2 and within an hour, shown as "close". Clover has no names, so
@@ -5717,13 +5720,13 @@ async function cloverDaysFor(days) {                 // saved copies first; only
 app.get("/api/owner/money-range", requireOwner, async (req, res) => {
   const today = cloverTodayET(); let from = cloverDateOk(req.query.from) ? req.query.from : etAdd(today, -6), to = cloverDateOk(req.query.to) ? req.query.to : today;
   if (to > today) to = today; if (from > to) from = to; if (etDaysBetween(from, to).length > 366) from = etAdd(to, -365);
-  const days = etDaysBetween(from, to), db = loadDB(), cl = await cloverDaysFor(days), by = {};
+  const days = etDaysBetween(from, to), db = loadDB(), cl = await cloverDaysFor(days), by = {}, allRows = trackerPaymentRows(db);
   days.forEach((d) => { by[d] = { date: d, cashIn: 0, cashOut: 0, cardSpend: 0, deposits: 0 }; });
   const deposits = [];
   (db.cashEntries || []).forEach((e) => { const d = EASTERN_DAY_FMT.format(new Date(e.timestamp)), r = by[d]; if (!r) return; const a = Number(e.amount) || 0;
     if (e.type === "cashIn") r.cashIn += a; else if (e.type === "cashOut") r.cashOut += a; else if (e.type === "cardExpense") r.cardSpend += a;
     else if (e.type === "bankDeposit" && !e.notCash) { r.deposits += a; deposits.push({ id: e.id, at: e.timestamp, amount: a, by: e.enteredByName || "", flagged: !!e.flagged, flagReason: e.flagReason || "", hasSlip: !!e.receiptPhoto, slipSeen: Array.isArray(e.receiptAmounts) ? e.receiptAmounts.slice(0, 6) : [] }); } });
-  const rows = days.map((d) => { const t = trackerCardDay(db, d), c = cl.days[d] || null, r = by[d], rd = (n) => Math.round(n * 100) / 100;
+  const rows = days.map((d) => { const t = trackerCardDay(db, d, allRows), c = cl.days[d] || null, r = by[d], rd = (n) => Math.round(n * 100) / 100;
     return { date: d, trackerCard: t.cardTotal, trackerCardJobs: t.jobs, cloverNet: c ? c.net : null, cloverCount: c ? c.cardCount : null, cloverTips: c ? c.cardTips : null, cloverCash: c ? c.cashRung : null, diff: c ? rd(c.net - t.cardTotal) : null, cashIn: rd(r.cashIn), cashOut: rd(r.cashOut), cardSpend: rd(r.cardSpend), deposits: rd(r.deposits) }; });
   const sum = (k) => Math.round(rows.reduce((t, r) => t + (r[k] || 0), 0) * 100) / 100, sumC = Math.round(rows.filter((r) => r.cloverNet != null).reduce((t, r) => t + r.cloverNet, 0) * 100) / 100;
   const allSum = (t) => db.cashEntries.filter((e) => e.type === t && !(t === "bankDeposit" && e.notCash)).reduce((a, e) => a + (Number(e.amount) || 0), 0);
