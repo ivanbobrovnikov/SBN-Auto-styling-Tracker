@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-29-clover3";
+const UI_BUILD = "2026-12-29-clover4";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -2473,6 +2473,28 @@ async function renderMoneyDash(content) {
   const bookedNote = (r) => (r && r.paidOnAnotherDay ? `car booked ${dayName(r.apptDay)}` : "");
   const dayName = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
   const tile = (label, value, color, note) => el("div", { class: "card", style: "margin:0;padding:10px 12px;flex:1 1 140px;min-width:130px" }, [el("div", { class: "muted", style: "font-size:12px", text: label }), el("div", { style: `font-size:20px;font-weight:700;${color ? "color:" + color : ""}`, text: value }), note ? el("div", { class: "muted", style: "font-size:11.5px", text: note }) : null]);
+  // Kind-of-money comparison: card payments, refunds, cash and the total, tracker next to Clover, with the count AND the dollars. trk/clv are {cardCount, cardAmount, cashCount, cashAmount, ...}.
+  function categoryCard(trk, clv, note) {
+    const cellT = (n, amt) => `${n} \u00B7 ${amt < 0 ? "\u2212" + money(-amt) : money(amt)}`, nz = (x) => Math.abs(x) > 0.004, box = el("div", { class: "card", "data-part": "mdash-categories", style: "margin:12px 0 0" });
+    box.appendChild(el("div", { style: "font-weight:600;margin-bottom:6px", text: "By kind of money: tracker vs Clover" }));
+    const wrap = el("div", { style: "overflow-x:auto" }), table = el("table", { style: "border-collapse:collapse;width:100%;font-size:13.5px" }, [el("thead", {}, [el("tr", {}, ["Kind", "Tracker", "Clover"].map((h, i) => el("th", { style: `padding:6px 6px;text-align:${i ? "right" : "left"};color:var(--sub);font-weight:600;font-size:12px`, text: h })))])]), tb = el("tbody"); table.appendChild(tb);
+    const row = (label, t, c, o) => { o = o || {}; const dn = c ? c.n - t.n : null, da = c ? Math.round((c.a - t.a) * 100) / 100 : null, bad = c && (dn !== 0 || nz(da));
+      const sg = (n) => (n > 0 ? "+" : n < 0 ? "\u2212" : ""), parts = []; if (c && dn) parts.push(`${sg(dn)}${Math.abs(dn)} payment${Math.abs(dn) === 1 ? "" : "s"}`); if (c && nz(da)) parts.push(`${sg(da)}${money(Math.abs(da))}`);
+      const diffTxt = !c ? "\u2014" : !bad ? "same" : parts.join(" \u00B7 ");
+      const dcol = !c ? "var(--sub)" : bad ? (o.soft ? "var(--warn)" : "var(--red)") : "var(--green)";
+      tb.appendChild(el("tr", { "data-cat": o.key, style: `border-top:0.5px solid var(--border);${o.bold ? "font-weight:700;" : ""}` }, [el("td", { style: "padding:7px 6px 1px 0", text: label }), el("td", { style: "padding:7px 6px 1px;text-align:right;white-space:nowrap", text: t ? cellT(t.n, t.a) : "\u2014" }), el("td", { style: "padding:7px 0 1px 6px;text-align:right;white-space:nowrap", text: c ? cellT(c.n, c.a) : "\u2014" })]));
+      tb.appendChild(el("tr", { "data-cat-diff": o.key }, [el("td", { colspan: "3", style: `padding:0 0 6px;text-align:right;font-size:12.5px;color:${dcol}`, text: !c ? "" : (bad ? "Clover vs tracker: " : "") + diffTxt })])); };
+    const tCardN = trk.cardCount, tCardA = trk.cardAmount, tCashN = trk.cashCount, tCashA = trk.cashAmount;
+    row("Card payments", { n: tCardN, a: tCardA }, clv && { n: clv.cardCount, a: clv.cardAmount }, { key: "card" });
+    if (clv && (clv.refundCount || clv.refundAmount)) row("Card refunds", { n: 0, a: 0 }, { n: clv.refundCount, a: -clv.refundAmount }, { key: "refunds", soft: true });
+    row("Cash payments", { n: tCashN, a: tCashA }, clv && { n: clv.cashCount, a: clv.cashAmount }, { key: "cash", soft: true });
+    if (clv && (clv.otherCount || clv.otherAmount)) row("Other (checks, gift cards)", { n: 0, a: 0 }, { n: clv.otherCount, a: clv.otherAmount }, { key: "other", soft: true });
+    row("Total taken", { n: tCardN + tCashN, a: Math.round((tCardA + tCashA) * 100) / 100 }, clv && { n: clv.cardCount + clv.cashCount + clv.otherCount, a: Math.round((clv.cardAmount - clv.refundAmount + clv.cashAmount + clv.otherAmount) * 100) / 100 }, { key: "total", bold: true });
+    wrap.appendChild(table); box.appendChild(wrap);
+    if (clv) box.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-top:6px;line-height:1.45", text: `Card tips on Clover: ${money(clv.tips)}${trk.tips != null ? ` \u00B7 tips the tracker has logged: ${money(trk.tips)} (it doesn't record how a tip was paid, so cash tips explain a gap)` : ""}.` }));
+    box.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-top:4px;line-height:1.45", text: note || "Clover only knows the cash that staff ring up on it. If cash isn't rung up on Clover, its cash row will be empty and that's expected (shown in amber, not red)." }));
+    return box;
+  }
   async function load() {
     out.innerHTML = ""; detail.innerHTML = ""; out.appendChild(el("div", { class: "muted", text: "Loading (asking Clover for the days we haven't saved yet)..." }));
     try { data = await api(`/api/owner/money-range?from=${from}&to=${to}`); } catch (e) { out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red)", text: e.message })); return; }
@@ -2496,6 +2518,7 @@ async function renderMoneyDash(content) {
       tile("Clover card (net)", usd(data.cloverConfigured ? t.cloverNet : null), "var(--cyan)"), tile("Tracker card", usd(t.trackerCard), "var(--cyan)"),
       tile("Difference", data.cloverConfigured ? signed(t.diff) : "\u2014", data.cloverConfigured ? (off ? "var(--red)" : "var(--green)") : "", "Clover minus tracker"),
       tile("Cash taken in", usd(t.cashIn), "var(--green)"), tile("Cash spent", usd(t.cashOut), "var(--warn)", `+ ${usd(t.cardSpend)} on cards`), tile("Deposited (TD)", usd(t.deposits), "")]));
+    { const k = data.category, c = data.cloverConfigured ? k.clover : null; out.appendChild(categoryCard(k.tracker, c, k.excludedDays && data.cloverConfigured ? `Covers the ${k.days} day${k.days === 1 ? "" : "s"} that have Clover numbers (${k.excludedDays} left out so both sides cover the same days). Clover only knows the cash that staff ring up on it. If cash isn't rung up there, its cash row stays empty and that's expected.` : "")); }
     const gr = groupRows(data.rows), wrap = el("div", { style: "overflow-x:auto;border:0.5px solid var(--border);border-radius:12px" });
     const th = (x, right) => el("th", { style: `padding:8px 10px;font-size:12px;text-align:${right ? "right" : "left"};white-space:nowrap;color:var(--sub);font-weight:600`, text: x }), td = (x, o) => el("td", { style: `padding:9px 10px;font-size:13.5px;white-space:nowrap;text-align:${o && o.left ? "left" : "right"};${o && o.color ? "color:" + o.color + ";" : ""}${o && o.bold ? "font-weight:600;" : ""}`, text: x });
     const table = el("table", { "data-part": "mdash-table", style: "border-collapse:collapse;width:100%;min-width:620px" }, [el("thead", {}, [el("tr", {}, [th("Day"), th("Clover card", 1), th("Tracker card", 1), th("Diff", 1), th("Cash in", 1), th("Spent (cash)", 1), th("Deposited", 1)])])]);
@@ -2522,7 +2545,9 @@ async function renderMoneyDash(content) {
     if (d.configured && d.match) {
       const m = d.match, bad = !d.matches;
       box.appendChild(el("div", { "data-part": "day-verdict", style: `padding:8px 11px;border-radius:10px;font-weight:600;font-size:14px;border:0.5px solid ${bad ? "var(--red)" : "var(--green)"};color:${bad ? "var(--red)" : "var(--green)"}`, text: bad ? `Clover ${money(d.clover.net)} vs tracker ${money(d.tracker.cardTotal)}: ${d.diff > 0 ? money(d.diff) + " more" : money(-d.diff) + " less"} on Clover` : `Matches: ${money(d.clover.net)}` }));
-      section(`Clover payments with no card job (${m.cloverOnly.length})`, m.cloverOnly.length ? "var(--red)" : "var(--green)", m.cloverOnly.map((c) => line(`${clockMs(c.at)} \u00B7 Clover card payment`, money(c.amount), "var(--red)", c.tip ? `tip ${money(c.tip)} not included` : "")), "None. Every Clover card payment has a job.");
+        { const card = pay.filter((r) => r.method === "card"), cash = pay.filter((r) => r.method === "cash"), sum = (l) => Math.round(l.reduce((t, r) => t + r.amount, 0) * 100) / 100, c = d.clover;
+        box.appendChild(categoryCard({ cardCount: card.length, cardAmount: sum(card), cashCount: cash.length, cashAmount: sum(cash) }, { cardCount: c.cardCount, cardAmount: c.cardSales, refundCount: c.refundCount, refundAmount: c.refunds, cashCount: c.cashCount, cashAmount: c.cashRung, tips: c.cardTips, otherCount: c.otherCount, otherAmount: c.otherRung }, "")); }
+    section(`Clover payments with no card job (${m.cloverOnly.length})`, m.cloverOnly.length ? "var(--red)" : "var(--green)", m.cloverOnly.map((c) => line(`${clockMs(c.at)} \u00B7 Clover card payment`, money(c.amount), "var(--red)", c.tip ? `tip ${money(c.tip)} not included` : "")), "None. Every Clover card payment has a job.");
       section(`Jobs marked card with no Clover payment (${m.trackerOnly.length})`, m.trackerOnly.length ? "var(--red)" : "var(--green)", m.trackerOnly.map((r) => line(`${r.car || "Job"}${r.customer ? " \u00B7 " + r.customer : ""}`, money(r.amount), "var(--red)", [`marked paid ${r.at ? clock(r.at) : "(time not recorded)"}${r.by ? " by " + r.by : ""}`, bookedNote(r)].filter(Boolean).join(" \u00B7 "))), "None. Every card job has a Clover payment.");
       section(`Matched (${m.matched.length})`, "var(--sub)", m.matched.map((x) => line(`${x.job.car || "Job"}${x.job.customer ? " \u00B7 " + x.job.customer : ""}`, money(x.clover.amount), x.close ? "var(--warn)" : "", `Clover ${clockMs(x.clover.at)}${x.minutesApart != null ? ` \u00B7 marked paid ${clock(x.job.at)}${x.job.by ? " by " + x.job.by : ""} (${x.minutesApart} min apart)` : " \u00B7 marked paid before times were kept"}${x.close ? ` \u00B7 amount differs by ${money(Math.abs(x.amountDiff))}` : ""}${bookedNote(x.job) ? " \u00B7 " + bookedNote(x.job) : ""}`)), "Nothing matched yet.");
     }

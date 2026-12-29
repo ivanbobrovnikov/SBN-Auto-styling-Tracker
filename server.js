@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-29-clover3";
+const BUILD = "2026-12-29-clover4";
 const { vehicleForTech } = require("./techview");
 // The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
 const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
@@ -5730,7 +5730,14 @@ app.get("/api/owner/money-range", requireOwner, async (req, res) => {
     return { date: d, trackerCard: t.cardTotal, trackerCardJobs: t.jobs, cloverNet: c ? c.net : null, cloverCount: c ? c.cardCount : null, cloverTips: c ? c.cardTips : null, cloverCash: c ? c.cashRung : null, diff: c ? rd(c.net - t.cardTotal) : null, cashIn: rd(r.cashIn), cashOut: rd(r.cashOut), cardSpend: rd(r.cardSpend), deposits: rd(r.deposits) }; });
   const sum = (k) => Math.round(rows.reduce((t, r) => t + (r[k] || 0), 0) * 100) / 100, sumC = Math.round(rows.filter((r) => r.cloverNet != null).reduce((t, r) => t + r.cloverNet, 0) * 100) / 100;
   const allSum = (t) => db.cashEntries.filter((e) => e.type === t && !(t === "bankDeposit" && e.notCash)).reduce((a, e) => a + (Number(e.amount) || 0), 0);
-  res.json({ fake: STAGING && !process.env.CLOVER_BASE, from, to, rows, deposits: deposits.sort((a, b) => b.at.localeCompare(a.at)), cloverConfigured: cl.configured, cloverError: cl.error || "", cloverMissingDays: rows.filter((r) => r.cloverNet == null).length, olderThanClover: cl.olderThanClover || 0,
+  // Side by side by KIND of money, over the days that have Clover numbers (so both sides cover the same days): how many card payments and how much, cash, refunds, tips, and the total taken.
+  const used = new Set(cl.configured ? rows.filter((r) => r.cloverNet != null).map((r) => r.date) : days), rdn = (n) => Math.round(n * 100) / 100;
+  const trk = { cardCount: 0, cardAmount: 0, cashCount: 0, cashAmount: 0, tips: 0 }; allRows.forEach((r) => { if (!used.has(r.day)) return; if (r.method === "card") { trk.cardCount++; trk.cardAmount += r.amount; } else { trk.cashCount++; trk.cashAmount += r.amount; } });
+  (db.tips || []).forEach((t) => { if (used.has(EASTERN_DAY_FMT.format(new Date(t.timestamp || t.date)))) trk.tips += Number(t.amount) || 0; });
+  Object.keys(trk).forEach((k) => { trk[k] = rdn(trk[k]); });
+  let clv = null; if (cl.configured) { clv = { cardCount: 0, cardAmount: 0, refundCount: 0, refundAmount: 0, cashCount: 0, cashAmount: 0, tips: 0, otherCount: 0, otherAmount: 0 }; used.forEach((d) => { const c = cl.days[d]; if (!c) return; clv.cardCount += c.cardCount || 0; clv.cardAmount += c.cardSales || 0; clv.refundCount += c.refundCount || 0; clv.refundAmount += c.refunds || 0; clv.cashCount += c.cashCount || 0; clv.cashAmount += c.cashRung || 0; clv.tips += c.cardTips || 0; clv.otherCount += c.otherCount || 0; clv.otherAmount += c.otherRung || 0; }); Object.keys(clv).forEach((k) => { clv[k] = rdn(clv[k]); }); }
+  const category = { days: used.size, excludedDays: days.length - used.size, tracker: trk, clover: clv };
+  res.json({ category, fake: STAGING && !process.env.CLOVER_BASE, from, to, rows, deposits: deposits.sort((a, b) => b.at.localeCompare(a.at)), cloverConfigured: cl.configured, cloverError: cl.error || "", cloverMissingDays: rows.filter((r) => r.cloverNet == null).length, olderThanClover: cl.olderThanClover || 0,
     totals: { trackerCard: sum("trackerCard"), cloverNet: sumC, diff: Math.round((sumC - rows.filter((r) => r.cloverNet != null).reduce((t, r) => t + r.trackerCard, 0)) * 100) / 100, cashIn: sum("cashIn"), cashOut: sum("cashOut"), cardSpend: sum("cardSpend"), deposits: sum("deposits") },
     drawerNow: Math.round(((Number(db.cashOpeningBalance) || 0) + allSum("cashIn") - allSum("cashOut") - allSum("bankDeposit")) * 100) / 100 });
 });
