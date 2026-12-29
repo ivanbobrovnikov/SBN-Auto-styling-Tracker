@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-22-invnolink";
+const BUILD = "2026-12-29-clover";
 const { vehicleForTech } = require("./techview");
 // The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
 const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
@@ -5600,6 +5600,68 @@ app.put("/api/owner/shop-settings", requireOwner, (req, res) => {
   const db = loadDB(), before = db.shopSettings || {}; db.shopSettings = out;
   const changed = Object.keys(out).filter((k) => String(before[k] || "") !== out[k]); if (changed.length) logAudit(db, req, { id: "", car: "Shop details" }, "Shop details changed", "", changed.join(", "));
   saveDB(db); res.json({ ok: true });
+});
+// ---------- Clover card check (read only) ----------
+// The owner pastes a Clover merchant ID and a read-only token in Shop details. This compares one day's Clover card total with the card total the tracker has for that day, so a gap
+// (card money that never got rung up, a job marked card that wasn't) shows up. It matches NUMBERS only: Clover has no customer names. The token is stored in db.clover, never sent back to a
+// browser (only the last 4 characters), and Clover is only ever asked for payments and refunds with GET.
+const clover = require("./clover");
+const cloverCfg = () => { const c = loadDB().clover || {}; return { merchantId: String(c.merchantId || "").trim(), token: String(c.token || "").trim() }; };
+const cloverReady = () => { const c = cloverCfg(); return !!(c.merchantId && c.token); };
+// The card money the tracker expects Clover to have taken at the shop that day: jobs that day marked paid by card (and the card part of "both"), counting the balance paid then (the total minus any deposit taken earlier).
+function trackerCardDay(db, date) {
+  const dayOfSale = (x) => (x.date ? EASTERN_DAY_FMT.format(new Date(x.date)) : "");
+  let total = 0, deposits = 0, jobs = 0, cashJobs = 0;
+  db.sales.forEach((x) => {
+    if (!x.paid || dayOfSale(x) !== date || x.status === "cancelled" || x.status === "no_show") return;
+    if (x.paymentMethod === "cash") { cashJobs++; return; }
+    const due = balanceDueOf(x), cashPart = x.paymentMethod === "both" ? (db.cashEntries || []).filter((e) => e.autoFromJob && e.saleId === x.id).reduce((a, e) => a + (e.amount || 0), 0) : 0;
+    const card = Math.max(0, Math.round((due - cashPart) * 100) / 100); if (!(card > 0)) return;
+    total += card; deposits += depositOf(x); jobs++;
+  });
+  return { cardTotal: Math.round(total * 100) / 100, jobs, cashJobs, depositsOnThoseJobs: Math.round(deposits * 100) / 100 };
+}
+// TEST SITE ONLY: a pretend Clover that has a payment for every card job plus one extra $60 payment, so the owner can see what a mismatch looks like. It never leaves the server.
+const cloverFakeDay = (db, date) => { const t = trackerCardDay(db, date), cents = Math.round(t.cardTotal * 100) + 6000; return { cardSales: cents / 100, cardTips: 0, cardTax: Math.round(cents * 0.06) / 100, cardCount: t.jobs + 1, cashRung: 0, cashCount: 0, otherRung: 0, otherCount: 0, refunds: 0, refundCount: 0 }; };
+const cloverCache = new Map();
+async function cloverCheckFor(date) {
+  const db = loadDB(), fake = STAGING && !process.env.CLOVER_BASE;
+  if (!fake && !cloverReady()) return { configured: false, date };
+  const key = date + "|" + (fake ? "fake" : cloverCfg().merchantId), hit = cloverCache.get(key); if (hit && Date.now() - hit.at < 45000 && !fake) return hit.v;
+  const next = new Date(date + "T12:00:00Z"); next.setUTCDate(next.getUTCDate() + 1);
+  const lo = Date.parse(startOfDayEastern(date)), hi = Date.parse(startOfDayEastern(next.toISOString().slice(0, 10)));
+  const c = fake ? cloverFakeDay(db, date) : await clover.cloverDay(cloverCfg(), lo, hi), t = trackerCardDay(db, date);
+  const cloverNet = Math.round((c.cardSales - c.refunds) * 100) / 100, diff = Math.round((cloverNet - t.cardTotal) * 100) / 100;
+  const v = { configured: true, fake, date, clover: { ...c, net: cloverNet }, tracker: t, diff, matches: Math.abs(diff) <= 1 };
+  if (!fake) cloverCache.set(key, { at: Date.now(), v }); return v;
+}
+const cloverDateOk = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")) && !isNaN(Date.parse(d));
+const cloverTodayET = () => EASTERN_DAY_FMT.format(new Date());
+app.get("/api/owner/clover/config", requireOwner, (req, res) => {
+  const c = cloverCfg(); res.json({ merchantId: c.merchantId, tokenSet: !!c.token, tokenTail: c.token ? c.token.slice(-4) : "", staging: STAGING && !process.env.CLOVER_BASE });
+});
+app.put("/api/owner/clover/config", requireOwner, (req, res) => {
+  const b = req.body || {}, db = loadDB(), cur = db.clover || {}, mid = String(b.merchantId == null ? cur.merchantId || "" : b.merchantId).trim().toUpperCase().slice(0, 40);
+  if (mid && clover.looksLikeProcessorMid(mid)) return res.status(400).json({ error: "That looks like the card processing MID (all numbers). Clover's own merchant ID is 13 letters and numbers, in the web address of the Clover dashboard (clover.com/dashboard/m/...)." });
+  if (mid && !clover.validMerchantId(mid)) return res.status(400).json({ error: "Clover's merchant ID is 13 capital letters and numbers." });
+  const token = b.clearToken ? "" : (String(b.token || "").trim().slice(0, 200) || cur.token || "");
+  db.clover = { merchantId: mid, token }; logAudit(db, req, { id: "", car: "Shop details" }, "Clover connection changed", "", [mid !== (cur.merchantId || "") ? "merchant ID" : "", token !== (cur.token || "") ? (token ? "token set" : "token removed") : ""].filter(Boolean).join(", ") || "no change");
+  saveDB(db); cloverCache.clear(); res.json({ ok: true });
+});
+app.post("/api/owner/clover/test", requireOwner, async (req, res) => {
+  if (STAGING && !process.env.CLOVER_BASE) return res.json({ ok: true, fake: true });
+  if (!cloverReady()) return res.status(400).json({ error: "Save the merchant ID and the token first." });
+  try { await clover.cloverPing(cloverCfg()); res.json({ ok: true }); } catch (e) { res.status(502).json({ error: e.message || "Clover didn't answer." }); }
+});
+app.get("/api/owner/clover/check", requireOwner, async (req, res) => {
+  const date = cloverDateOk(req.query.date) ? req.query.date : cloverTodayET();
+  try { res.json(await cloverCheckFor(date)); } catch (e) { res.status(502).json({ error: e.message || "Clover didn't answer." }); }
+});
+// For the combined rep tracker (owner phone alerts and the all-shops view). Same shared secret as the other cross-location routes.
+app.get("/api/cross-location/clover-check", async (req, res) => {
+  if (!crossSecretOk(req)) return res.status(401).json({ error: "Wrong secret." });
+  const date = cloverDateOk(req.query.date) ? req.query.date : cloverTodayET();
+  try { res.json({ ok: true, ...(await cloverCheckFor(date)) }); } catch (e) { res.json({ ok: true, configured: true, date, error: e.message || "Clover didn't answer." }); }
 });
 // ---------- Duplicate report: every customer who has more than one opportunity or appointment that looks like the same thing ----------
 // It only READS GHL. Each group says which record to KEEP and what to do with the rest, and whether that is SAFE to do without a person looking or needs a REVIEW first.

@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-22-invnolink";
+const UI_BUILD = "2026-12-29-clover";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -2444,6 +2444,48 @@ const cashDay = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "
 const cashDayLabel = (ymd) => new Date(ymd + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 const cashTime = (iso) => new Date(iso).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 const CASH_TYPE = { cashIn: ["Cash in", "var(--green)"], cashOut: ["Cash out", "var(--red)"], cardExpense: ["Card", "var(--red)"], bankDeposit: ["Deposit", "var(--cyan)"] };
+// Card check: Clover's card total for one day next to the tracker's, plus the (collapsed) connection form. Numbers only; Clover has no customer names. Owner only.
+function cloverCard() {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const card = el("div", { class: "card", "data-part": "clover-card", style: "margin:0 0 12px" }), result = el("div", { "data-part": "clover-result", style: "margin-top:10px" }), setup = el("div", { style: "display:none;margin-top:10px" });
+  const dateIn = el("input", { type: "date", value: today, max: today, "data-field": "clover-date", style: "min-height:40px;font-size:15px" });
+  const row = (label, value, note, color) => el("div", { style: "display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:0.5px solid var(--border);font-size:14px" }, [el("div", { style: "min-width:0" }, [el("div", { text: label }), note ? el("div", { class: "muted", style: "font-size:11.5px", text: note }) : null]), el("div", { style: `font-weight:600;white-space:nowrap${color ? ";color:" + color : ""}`, text: value })]);
+  async function check() {
+    result.innerHTML = ""; result.appendChild(el("div", { class: "muted", text: "Asking Clover..." }));
+    let d; try { d = await api("/api/owner/clover/check?date=" + encodeURIComponent(dateIn.value || today)); } catch (e) { result.innerHTML = ""; result.appendChild(el("div", { style: "color:var(--red);font-size:13px", "data-part": "clover-error", text: e.message })); return; }
+    result.innerHTML = "";
+    if (!d.configured) { result.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "Not connected yet. Tap Connect below and add this shop's Clover merchant ID and read-only token." })); return; }
+    const c = d.clover, t = d.tracker, off = !d.matches;
+    result.appendChild(el("div", { "data-part": "clover-verdict", style: `padding:9px 12px;border-radius:10px;margin-bottom:8px;font-weight:600;font-size:14px;border:0.5px solid ${off ? "var(--red)" : "var(--green)"};color:${off ? "var(--red)" : "var(--green)"}`, text: off ? `Doesn't match: Clover is ${d.diff > 0 ? money(d.diff) + " MORE" : money(-d.diff) + " LESS"} than the tracker` : "Matches (within $1)" }));
+    result.appendChild(row("Clover card sales", money(c.cardSales), `${c.cardCount} payment${c.cardCount === 1 ? "" : "s"}, tips not included`));
+    if (c.refunds) result.appendChild(row("Clover refunds", "\u2212" + money(c.refunds), `${c.refundCount} refund${c.refundCount === 1 ? "" : "s"}`));
+    result.appendChild(row("Clover total", money(c.net), "", "var(--cyan)"));
+    result.appendChild(row("Tracker card total", money(t.cardTotal), `${t.jobs} job${t.jobs === 1 ? "" : "s"} paid by card that day (what was paid at the shop, after any deposit)`, "var(--cyan)"));
+    if (c.cardTips) result.appendChild(row("Tips on Clover cards", money(c.cardTips), "For information, not compared"));
+    if (c.cashCount) result.appendChild(row("Cash rung on Clover", money(c.cashRung), `${c.cashCount} payment${c.cashCount === 1 ? "" : "s"}, not compared`));
+    if (c.otherCount) result.appendChild(row("Other Clover tenders", money(c.otherRung), "Checks, gift cards and the like, not compared"));
+    if (off && t.depositsOnThoseJobs) result.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-top:8px;line-height:1.45", text: `Those card jobs had ${money(t.depositsOnThoseJobs)} in deposits. If deposits are also taken on Clover that day, the gap should be about that.` }));
+    if (d.fake) result.appendChild(el("div", { style: "font-size:12px;margin-top:8px;color:var(--warn)", text: "TEST SITE: this is pretend Clover data with an extra $60 payment added so you can see a mismatch." }));
+  }
+  const status = el("div", { style: "font-size:13px;min-height:18px;margin-top:6px" }), mid = el("input", { type: "text", "data-field": "clover-mid", placeholder: "13 letters and numbers", autocapitalize: "characters", style: "width:100%;box-sizing:border-box;min-height:44px;font-size:16px" }), tok = el("input", { type: "password", "data-field": "clover-token", placeholder: "Paste the token here", autocomplete: "off", style: "width:100%;box-sizing:border-box;min-height:44px;font-size:16px" });
+  const tokNote = el("div", { class: "muted", style: "font-size:12px;margin:4px 0 10px" });
+  async function loadCfg() {
+    try { const c = await api("/api/owner/clover/config"); mid.value = c.merchantId || ""; tok.value = ""; tokNote.textContent = c.staging ? "Test site: pretend Clover, nothing is sent anywhere." : c.tokenSet ? `A token ending in \u2026${c.tokenTail} is saved. Leave this empty to keep it, or paste a new one to replace it.` : "No token saved yet."; } catch (e) { tokNote.textContent = e.message; }
+  }
+  const say = (m, bad) => { status.style.color = bad ? "var(--red)" : "var(--green)"; status.textContent = m; };
+  setup.appendChild(el("div", { class: "muted", style: "font-size:12.5px;line-height:1.45;margin-bottom:8px", text: "In the Clover dashboard: Settings, View all settings, API tokens, Create new token. Tick Read on Payments only. The merchant ID is the 13 letters and numbers in the dashboard web address (not the 12-digit card processing MID)." }));
+  setup.appendChild(el("div", { style: "font-size:13px;font-weight:600", text: "Clover merchant ID" })); setup.appendChild(mid);
+  setup.appendChild(el("div", { style: "font-size:13px;font-weight:600;margin-top:10px", text: "Read-only token" })); setup.appendChild(tok); setup.appendChild(tokNote);
+  setup.appendChild(el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [
+    el("button", { class: "primary", "data-act": "clover-save", text: "Save and test", style: "min-height:44px", onclick: async (ev) => { const b = ev.currentTarget; b.disabled = true; say("Saving...", false); status.style.color = "var(--sub)"; try { await api("/api/owner/clover/config", { method: "PUT", body: JSON.stringify({ merchantId: mid.value, token: tok.value }) }); say("Saved. Testing with Clover...", false); status.style.color = "var(--sub)"; await api("/api/owner/clover/test", { method: "POST", body: "{}" }); say("Connected. Clover accepted the token.", false); await loadCfg(); check(); } catch (e) { say(e.message, true); } b.disabled = false; } }),
+    el("button", { class: "ghost", "data-act": "clover-remove", text: "Remove token", style: "min-height:44px", onclick: async () => { if (!confirm("Remove the saved Clover token for this shop?")) return; try { await api("/api/owner/clover/config", { method: "PUT", body: JSON.stringify({ clearToken: true }) }); say("Token removed.", false); await loadCfg(); } catch (e) { say(e.message, true); } } })]));
+  setup.appendChild(status);
+  card.appendChild(el("div", { class: "row", style: "justify-content:space-between;gap:8px;align-items:center" }, [el("div", { style: "font-size:15px;font-weight:600", text: "Card check (Clover)" }), el("button", { class: "ghost", "data-act": "clover-connect", style: "font-size:13px;min-height:34px", text: "Connect", onclick: () => { const open = setup.style.display === "none"; setup.style.display = open ? "" : "none"; if (open) loadCfg(); } })]));
+  card.appendChild(el("div", { class: "muted", style: "font-size:12.5px;margin:2px 0 8px;line-height:1.4", text: "Does Clover's card total for a day match the tracker's? Numbers only (Clover has no customer names)." }));
+  card.appendChild(el("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" }, [dateIn, el("button", { class: "primary", "data-act": "clover-check", style: "min-height:40px", text: "Check", onclick: check })]));
+  card.appendChild(result); card.appendChild(setup); check();
+  return card;
+}
 async function renderOwnerCash(content) {
   let view = "spending", showWhy = false, showForm = false, data = null, firstDraw = true;
   const open = new Set(), body = el("div");
@@ -2566,7 +2608,7 @@ async function renderOwnerCash(content) {
   const formWrap = el("div", { style: "display:none" }, [renderCashEntryForm(reload)]);
   const addBtn = el("button", { class: "primary", "data-act": "add-entry", text: "+ Add an entry", onclick: () => { showForm = !showForm; formWrap.style.display = showForm ? "block" : "none"; addBtn.textContent = showForm ? "Close" : "+ Add an entry"; } });
   content.appendChild(el("div", { class: "row", style: "margin-bottom:10px" }, [el("div", { class: "muted", style: "font-size:13px", text: "Sort what was spent, and see where the cash went." }), addBtn]));
-  content.appendChild(formWrap); content.appendChild(picker.el); content.appendChild(body);
+  content.appendChild(cloverCard()); content.appendChild(formWrap); content.appendChild(picker.el); content.appendChild(body);
   await load();
 }
 
