@@ -44,9 +44,17 @@ function summarize(payments, refunds) {
   return o;
 }
 
-async function cloverDay(cfg, loMs, hiMs) {
+// Raw payments and refunds for a time window (Clover answers in pages of up to 1000).
+async function cloverFetch(cfg, loMs, hiMs) {
   const [payments, refunds] = await Promise.all([all(cfg.merchantId, cfg.token, "payments", loMs, hiMs, "tender"), all(cfg.merchantId, cfg.token, "refunds", loMs, hiMs)]);
-  return summarize(payments, refunds);
+  return { payments, refunds };
+}
+// The successful card payments one by one (amount WITHOUT tip, in dollars), for lining them up with the tracker's card jobs.
+const cardList = (payments) => payments.filter((p) => !p.voided && (!p.result || p.result === "SUCCESS") && kindOfTender(p.tender) === "card")
+  .map((p) => ({ id: String(p.id || ""), at: Number(p.createdTime) || 0, amount: Math.round(Number(p.amount) || 0) / 100, tip: Math.round(Number(p.tipAmount) || 0) / 100 })).sort((a, b) => a.at - b.at);
+async function cloverDay(cfg, loMs, hiMs) {
+  const { payments, refunds } = await cloverFetch(cfg, loMs, hiMs);
+  return { ...summarize(payments, refunds), cardPayments: cardList(payments) };
 }
 
 // A cheap call that proves the merchant ID and token work together (one payment, nothing read beyond that).
@@ -56,4 +64,4 @@ async function cloverPing(cfg) { await get(`/v3/merchants/${encodeURIComponent(c
 const looksLikeProcessorMid = (v) => /^\d{9,16}$/.test(String(v || "").trim());
 const validMerchantId = (v) => /^[A-Z0-9]{13}$/.test(String(v || "").trim());
 
-module.exports = { cloverDay, cloverPing, summarize, kindOfTender, looksLikeProcessorMid, validMerchantId, CloverError };
+module.exports = { cloverDay, cloverFetch, cardList, cloverPing, summarize, kindOfTender, looksLikeProcessorMid, validMerchantId, CloverError };

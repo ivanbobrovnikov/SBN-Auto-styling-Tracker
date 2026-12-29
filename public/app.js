@@ -117,7 +117,7 @@ const el = (tag, attrs = {}, children = []) => {
   return e;
 };
 // Must match BUILD in server.js - the header compares the two and flags a half-updated deploy.
-const UI_BUILD = "2026-12-29-clover";
+const UI_BUILD = "2026-12-29-clover2";
 // A phone that leaves the tracker open for days keeps running the old screen against the new server (a deposit refused for a missing photo even though the photo was attached, for example).
 // So the screen asks the server which build it is on every few minutes and whenever the tab comes back to the front; if it's newer, a bar appears: tap it and the app reloads.
 (function watchForNewBuild() {
@@ -150,6 +150,7 @@ async function api(path, opts = {}) {
   if (!res.ok) { const err = new Error(data.error || "Something went wrong."); err.data = data; err.status = res.status; throw err; }
   return data;
 }
+const paidWhen = (s) => { const iso = s.paidCardAt || s.paidCashAt || s.paidAt; return iso ? " \u00B7 " + new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + (s.paidBy ? " by " + s.paidBy : "") : ""; };
 function money(n) { return "$" + (Math.round((n || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function pct(n) { return isFinite(n) ? Math.round(n) + "%" : "0%"; }
 // Today's calendar date in Eastern time. The shops run on Eastern, but toISOString() is UTC, which turns
@@ -686,7 +687,7 @@ async function renderStatistics(content) {
 const TAB_ICONS = {
   "owner-summary": "📊", "owner-stats": "📈", "owner-payroll": "💵", "owner-sales": "🗓", "manager-jobs": "🚗",
   "owner-serviced": "✅", "owner-audit": "🕐", "owner-edit-history": "📝",
-  "owner-redos": "\u{1F501}", "owner-ghlvalues": "\u{1F4B2}", "owner-shopsettings": "\u{1F3EA}", "owner-cleanup": "🧹", "owner-attendance": "✅", "owner-search": "🔍", "owner-team": "🧰",
+  "owner-redos": "\u{1F501}", "owner-ghlvalues": "\u{1F4B2}", "owner-shopsettings": "\u{1F3EA}", "owner-moneydash": "\u{1F4CA}", "owner-cleanup": "🧹", "owner-attendance": "✅", "owner-search": "🔍", "owner-team": "🧰",
   "owner-managers": "🧑‍💼", "owner-salesreps": "🤝", "owner-removed": "♻️", "owner-test": "🛠",
   "manager-performance": "📈", "manager-shop": "🏪", "sales-schedule": "📋", "sales-fullschedule": "🗓",
   "sales-performance": "📈", "schedule": "🗓", "performance": "📈",
@@ -714,7 +715,7 @@ function tabIcon(key) {
 function renderBottomNav() {
   let allTabs, primaryKeys;
   if (session.role === "owner") {
-    allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-ghlvalues", "GHL values"], ["owner-shopsettings", "Shop details"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
+    allTabs = [["owner-summary", "Dashboard"], ["owner-stats", "Statistics"], ["owner-payroll", "Payroll"], ["owner-sales", "All jobs"], ["manager-jobs", "Job status"], ["owner-serviced", "Serviced Cars"], ["owner-arrived", "Cars Arrived"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-audit", "Commission Audit"], ["owner-edit-history", "Edit History"], ["owner-cash", "Cash & Expenses"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-ghlvalues", "GHL values"], ["owner-moneydash", "Clover Dashboard"], ["owner-shopsettings", "Shop details"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["owner-managers", "Managers"], ["owner-salesreps", "Sales Reps"], ["owner-removed", "Removed people"], ["owner-test", "Test tool"]];
     primaryKeys = ["owner-summary", "manager-jobs", "owner-sales", "owner-payroll"];
   } else if (session.role === "manager") {
     allTabs = [["manager-jobs", "Job status"], ["owner-unpaid", "Unpaid Arrivals"], ["owner-cleanup", "Cleanup"], ["owner-redos", "Redos"], ["owner-deadbookings", "No-shows & Cancels"], ["owner-attendance", "Attendance"], ["owner-search", "Search"], ["owner-team", "Employees"], ["manager-cash", "Cash"], ["manager-performance", "My performance"], ["manager-shop", "Shop performance"]];
@@ -768,7 +769,7 @@ function closeMoreSheet() {
 // The More menu: every tab that does not fit in the bottom bar, sorted into labeled groups and laid out as two-column tiles with icons, so it reads at a glance and
 // fits on a phone without a long scroll. A tab that is not listed in a group below still shows (under "More"), so a new tab can never go missing.
 const MORE_GROUPS = [
-  ["Money", ["owner-cash", "manager-cash", "owner-unpaid", "owner-stats", "owner-deadbookings"]],
+  ["Money", ["owner-cash", "owner-moneydash", "manager-cash", "owner-unpaid", "owner-stats", "owner-deadbookings"]],
   ["Jobs", ["owner-serviced", "owner-arrived", "owner-search", "owner-cleanup"]],
   ["Records", ["owner-audit", "owner-edit-history", "owner-attendance", "manager-shop", "owner-redos", "owner-ghlvalues"]],
   ["Settings", ["owner-shopsettings"]],
@@ -1196,6 +1197,7 @@ async function renderManagerTabContent(content) {
   if (currentTab === "owner-cleanup") return renderCleanup(content);
   if (currentTab === "owner-redos") return renderRedos(content);
   if (currentTab === "owner-ghlvalues") return renderGhlValues(content);
+  if (currentTab === "owner-moneydash") return renderMoneyDash(content);
   if (currentTab === "owner-shopsettings") return renderShopSettings(content);
   if (currentTab === "owner-deadbookings") return renderDeadBookings(content);
   if (currentTab === "owner-team") return session.role === "owner" ? renderOwnerTeam(content) : renderManagerRoster(content);
@@ -1268,6 +1270,7 @@ async function renderOwnerTabContent(content) {
   if (currentTab === "owner-cleanup") return renderCleanup(content);
   if (currentTab === "owner-redos") return renderRedos(content);
   if (currentTab === "owner-ghlvalues") return renderGhlValues(content);
+  if (currentTab === "owner-moneydash") return renderMoneyDash(content);
   if (currentTab === "owner-shopsettings") return renderShopSettings(content);
   if (currentTab === "owner-deadbookings") return renderDeadBookings(content);
   if (currentTab === "manager-jobs") return renderManagerJobs(content);
@@ -2444,6 +2447,89 @@ const cashDay = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "
 const cashDayLabel = (ymd) => new Date(ymd + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 const cashTime = (iso) => new Date(iso).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 const CASH_TYPE = { cashIn: ["Cash in", "var(--green)"], cashOut: ["Cash out", "var(--red)"], cardExpense: ["Card", "var(--red)"], bankDeposit: ["Deposit", "var(--cyan)"] };
+// Clover dashboard (owner): Clover's card money next to the tracker's, with cash taken, cash spent and bank deposits, for any range; tap a day to see each payment lined up with Clover. Numbers and times only.
+async function renderMoneyDash(content) {
+  const etDay = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(d), today = etDay(new Date());
+  const add = (date, n) => { const d = new Date(date + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const dow = (date) => new Date(date + "T12:00:00Z").getUTCDay(), monday = (date) => add(date, -((dow(date) + 6) % 7)), monthStart = (date) => date.slice(0, 8) + "01";
+  const lastMonthEnd = add(monthStart(today), -1);
+  const PRESETS = { today: ["Today", () => [today, today]], yesterday: ["Yesterday", () => [add(today, -1), add(today, -1)]], week: ["This week (Mon\u2013Sun)", () => [monday(today), today]], lastweek: ["Last week", () => [add(monday(today), -7), add(monday(today), -1)]], month: ["This month", () => [monthStart(today), today]], lastmonth: ["Last month", () => [monthStart(lastMonthEnd), lastMonthEnd]], d30: ["Last 30 days", () => [add(today, -29), today]], custom: ["Custom range", null] };
+  let from = add(today, -6), to = today, group = "day", data = null;
+  const out = el("div", { "data-part": "mdash-out" }), detail = el("div", { "data-part": "mdash-detail" });
+  const preset = el("select", { "data-field": "mdash-preset", style: "min-height:42px;font-size:15px;max-width:100%" }, Object.entries(PRESETS).map(([k, v]) => el("option", { value: k, text: v[0] })));
+  const fromIn = el("input", { type: "date", "data-field": "mdash-from", value: from, max: today, style: "min-height:42px;font-size:15px" }), toIn = el("input", { type: "date", "data-field": "mdash-to", value: to, max: today, style: "min-height:42px;font-size:15px" });
+  const grp = el("select", { "data-field": "mdash-group", style: "min-height:42px;font-size:15px" }, [["day", "By day"], ["week", "By week"], ["month", "By month"]].map(([v, t]) => el("option", { value: v, text: t })));
+  preset.value = "week"; { const [f, t] = PRESETS.week[1](); from = f; to = t; fromIn.value = f; toIn.value = t; }
+  preset.addEventListener("change", () => { const p = PRESETS[preset.value]; if (p && p[1]) { [from, to] = p[1](); fromIn.value = from; toIn.value = to; load(); } });
+  [fromIn, toIn].forEach((i) => i.addEventListener("change", () => { preset.value = "custom"; from = fromIn.value || from; to = toIn.value || to; load(); }));
+  grp.addEventListener("change", () => { group = grp.value; draw(); });
+  content.appendChild(el("h3", { style: "margin:0 0 4px", text: "Clover dashboard" }));
+  content.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:10px;line-height:1.45", text: "Clover's card money next to this tracker's, plus cash taken in, cash spent and bank deposits. Tap a day to see each payment lined up with Clover." }));
+  content.appendChild(el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px" }, [preset, fromIn, el("span", { class: "muted", text: "to" }), toIn, grp]));
+  content.appendChild(out); content.appendChild(detail);
+  const usd = (n) => (n == null ? "\u2014" : money(n)), signed = (n) => (n == null ? "\u2014" : n === 0 ? money(0) : (n > 0 ? "+" : "\u2212") + money(Math.abs(n)));
+  const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) : "no time");
+  const clockMs = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
+  const dayName = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+  const tile = (label, value, color, note) => el("div", { class: "card", style: "margin:0;padding:10px 12px;flex:1 1 140px;min-width:130px" }, [el("div", { class: "muted", style: "font-size:12px", text: label }), el("div", { style: `font-size:20px;font-weight:700;${color ? "color:" + color : ""}`, text: value }), note ? el("div", { class: "muted", style: "font-size:11.5px", text: note }) : null]);
+  async function load() {
+    out.innerHTML = ""; detail.innerHTML = ""; out.appendChild(el("div", { class: "muted", text: "Loading (asking Clover for the days we haven't saved yet)..." }));
+    try { data = await api(`/api/owner/money-range?from=${from}&to=${to}`); } catch (e) { out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red)", text: e.message })); return; }
+    draw();
+  }
+  function groupRows(rows) {
+    if (group === "day") return rows.map((r) => ({ ...r, key: r.date, label: dayName(r.date), days: [r.date] }));
+    const map = new Map();
+    rows.forEach((r) => { const k = group === "week" ? monday(r.date) : r.date.slice(0, 7); if (!map.has(k)) map.set(k, { key: k, label: group === "week" ? `${dayName(k)} \u2013 ${dayName(add(k, 6)).replace(/^\w+, /, "")}` : new Date(k + "-15T12:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" }), days: [], trackerCard: 0, cloverNet: null, trackerWithClover: 0, cashIn: 0, cashOut: 0, cardSpend: 0, deposits: 0 });
+      const g = map.get(k); g.days.push(r.date); ["trackerCard", "cashIn", "cashOut", "cardSpend", "deposits"].forEach((f) => { g[f] += r[f] || 0; }); if (r.cloverNet != null) { g.cloverNet = (g.cloverNet || 0) + r.cloverNet; g.trackerWithClover += r.trackerCard; } });
+    return [...map.values()].map((g) => ({ ...g, diff: g.cloverNet == null ? null : Math.round((g.cloverNet - g.trackerWithClover) * 100) / 100 }));
+  }
+  function draw() {
+    out.innerHTML = ""; if (!data) return; const t = data.totals;
+    if (data.fake) out.appendChild(el("div", { style: "font-size:12px;margin-bottom:8px;color:var(--warn)", text: "TEST SITE: Clover is pretend here. It copies the tracker's card jobs and adds an extra $60 payment today so a mismatch can be seen." }));
+    if (!data.cloverConfigured) out.appendChild(el("div", { class: "card", style: "margin:0 0 10px;font-size:13px", text: "Clover isn't connected for this shop yet. Cash & Expenses \u2192 Card check \u2192 Connect. The tracker's own numbers are shown below." }));
+    if (data.cloverError) out.appendChild(el("div", { style: "color:var(--red);font-size:13px;margin-bottom:8px", "data-part": "mdash-error", text: data.cloverError }));
+    if (data.cloverConfigured && data.cloverMissingDays && !data.cloverError) out.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-bottom:8px", text: `${data.cloverMissingDays} day${data.cloverMissingDays === 1 ? "" : "s"} have no Clover numbers${data.olderThanClover ? ` (${data.olderThanClover} are older than Clover keeps; they fill in from now on as days are saved)` : ""}.` }));
+    const off = Math.abs(t.diff) > 1;
+    out.appendChild(el("div", { "data-part": "mdash-tiles", style: "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px" }, [
+      tile("Clover card (net)", usd(data.cloverConfigured ? t.cloverNet : null), "var(--cyan)"), tile("Tracker card", usd(t.trackerCard), "var(--cyan)"),
+      tile("Difference", data.cloverConfigured ? signed(t.diff) : "\u2014", data.cloverConfigured ? (off ? "var(--red)" : "var(--green)") : "", "Clover minus tracker"),
+      tile("Cash taken in", usd(t.cashIn), "var(--green)"), tile("Cash spent", usd(t.cashOut), "var(--warn)", `+ ${usd(t.cardSpend)} on cards`), tile("Deposited (TD)", usd(t.deposits), "")]));
+    const gr = groupRows(data.rows), wrap = el("div", { style: "overflow-x:auto;border:0.5px solid var(--border);border-radius:12px" });
+    const th = (x, right) => el("th", { style: `padding:8px 10px;font-size:12px;text-align:${right ? "right" : "left"};white-space:nowrap;color:var(--sub);font-weight:600`, text: x }), td = (x, o) => el("td", { style: `padding:9px 10px;font-size:13.5px;white-space:nowrap;text-align:${o && o.left ? "left" : "right"};${o && o.color ? "color:" + o.color + ";" : ""}${o && o.bold ? "font-weight:600;" : ""}`, text: x });
+    const table = el("table", { "data-part": "mdash-table", style: "border-collapse:collapse;width:100%;min-width:620px" }, [el("thead", {}, [el("tr", {}, [th("Day"), th("Clover card", 1), th("Tracker card", 1), th("Diff", 1), th("Cash in", 1), th("Spent (cash)", 1), th("Deposited", 1)])])]);
+    const tb = el("tbody"); table.appendChild(tb);
+    gr.slice().reverse().forEach((r) => { const bad = r.diff != null && Math.abs(r.diff) > 1;
+      const tr = el("tr", { "data-row": r.key, "data-bad": bad ? "1" : "0", style: `border-top:0.5px solid var(--border);${group === "day" ? "cursor:pointer;" : ""}`, ...(group === "day" ? { onclick: () => openDay(r.key) } : {}) }, [td(r.label, { left: true, bold: true }), td(usd(r.cloverNet)), td(usd(r.trackerCard)), td(signed(r.diff), { color: r.diff == null ? "var(--sub)" : bad ? "var(--red)" : "var(--green)", bold: bad }), td(usd(r.cashIn)), td(usd(r.cashOut)), td(usd(r.deposits))]); tb.appendChild(tr); });
+    wrap.appendChild(table); out.appendChild(wrap);
+    if (group === "day") out.appendChild(el("div", { class: "muted", style: "font-size:12px;margin:6px 2px 0", text: "Tap a day to see its payments lined up with Clover." }));
+    // cash and the bank
+    const change = Math.round((t.cashIn - t.cashOut - t.deposits) * 100) / 100;
+    out.appendChild(el("div", { class: "card", "data-part": "mdash-bank", style: "margin:12px 0 0" }, [el("div", { style: "font-weight:600;margin-bottom:4px", text: "Cash and the bank (TD)" }),
+      el("div", { style: "font-size:13.5px;line-height:1.5", text: `Cash taken in ${usd(t.cashIn)} \u2212 cash spent ${usd(t.cashOut)} \u2212 deposited ${usd(t.deposits)} = ${signed(change)} for this range.` }),
+      el("div", { class: "muted", style: "font-size:12.5px;margin-top:3px", text: `Cash the tracker says should be in the drawer right now (all time): ${usd(data.drawerNow)}.` }),
+      ...(data.deposits.length ? [el("div", { style: "font-size:13px;font-weight:600;margin-top:10px", text: `${data.deposits.length} deposit${data.deposits.length === 1 ? "" : "s"} in this range` }), ...data.deposits.map((d) => el("div", { "data-part": "mdash-deposit", style: "display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:4px 0;border-top:0.5px solid var(--border)" }, [el("div", { style: "min-width:0" }, [el("div", { text: `${new Date(d.at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" })} \u00B7 ${d.by || "someone"}${d.hasSlip ? "" : " \u00B7 no slip photo"}` }), d.flagged ? el("div", { style: "color:var(--red);font-size:12px", text: "Flagged: " + (d.flagReason || "check it") }) : null]), el("div", { style: "font-weight:600", text: money(d.amount) })]))] : [el("div", { class: "muted", style: "font-size:12.5px;margin-top:8px", text: "No bank deposits in this range." })])]));
+  }
+  async function openDay(date) {
+    detail.innerHTML = ""; const box = el("div", { class: "card", "data-part": "mdash-day", style: "margin:12px 0 0" }); detail.appendChild(box); box.appendChild(el("div", { class: "muted", text: "Loading " + dayName(date) + "..." })); box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    let d; try { d = await api("/api/owner/clover/check?date=" + date); } catch (e) { d = { configured: true, error: e.message }; }
+    let pay = d.payments; if (!pay) { try { pay = (await api("/api/owner/payments?date=" + date)).rows; } catch (e) { pay = []; } }
+    box.innerHTML = ""; box.appendChild(el("div", { style: "font-weight:700;font-size:16px;margin-bottom:6px", text: dayName(date) }));
+    if (d.error) box.appendChild(el("div", { style: "color:var(--red);font-size:13px;margin-bottom:6px", text: "Clover: " + d.error }));
+    const line = (left, right, color, sub) => el("div", { style: "display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:0.5px solid var(--border);font-size:13.5px" }, [el("div", { style: "min-width:0" }, [el("div", { text: left }), sub ? el("div", { class: "muted", style: "font-size:12px", text: sub }) : null]), el("div", { style: `font-weight:600;white-space:nowrap${color ? ";color:" + color : ""}`, text: right })]);
+    const section = (title, color, items, empty) => { box.appendChild(el("div", { style: `font-weight:600;margin:12px 0 2px;color:${color}`, text: title })); if (!items.length) box.appendChild(el("div", { class: "muted", style: "font-size:12.5px", text: empty })); items.forEach((i) => box.appendChild(i)); };
+    if (d.configured && d.match) {
+      const m = d.match, bad = !d.matches;
+      box.appendChild(el("div", { "data-part": "day-verdict", style: `padding:8px 11px;border-radius:10px;font-weight:600;font-size:14px;border:0.5px solid ${bad ? "var(--red)" : "var(--green)"};color:${bad ? "var(--red)" : "var(--green)"}`, text: bad ? `Clover ${money(d.clover.net)} vs tracker ${money(d.tracker.cardTotal)}: ${d.diff > 0 ? money(d.diff) + " more" : money(-d.diff) + " less"} on Clover` : `Matches: ${money(d.clover.net)}` }));
+      section(`Clover payments with no card job (${m.cloverOnly.length})`, m.cloverOnly.length ? "var(--red)" : "var(--green)", m.cloverOnly.map((c) => line(`${clockMs(c.at)} \u00B7 Clover card payment`, money(c.amount), "var(--red)", c.tip ? `tip ${money(c.tip)} not included` : "")), "None. Every Clover card payment has a job.");
+      section(`Jobs marked card with no Clover payment (${m.trackerOnly.length})`, m.trackerOnly.length ? "var(--red)" : "var(--green)", m.trackerOnly.map((r) => line(`${r.car || "Job"}${r.customer ? " \u00B7 " + r.customer : ""}`, money(r.amount), "var(--red)", `marked paid ${r.at ? clock(r.at) : "(time not recorded)"}${r.by ? " by " + r.by : ""}`)), "None. Every card job has a Clover payment.");
+      section(`Matched (${m.matched.length})`, "var(--sub)", m.matched.map((x) => line(`${x.job.car || "Job"}${x.job.customer ? " \u00B7 " + x.job.customer : ""}`, money(x.clover.amount), x.close ? "var(--warn)" : "", `Clover ${clockMs(x.clover.at)}${x.minutesApart != null ? ` \u00B7 marked paid ${clock(x.job.at)}${x.job.by ? " by " + x.job.by : ""} (${x.minutesApart} min apart)` : " \u00B7 marked paid before times were kept"}${x.close ? ` \u00B7 amount differs by ${money(Math.abs(x.amountDiff))}` : ""}`)), "Nothing matched yet.");
+    }
+    section(`Everything the tracker has paid that day (${pay.length})`, "var(--sub)", pay.map((r) => line(`${r.at ? clock(r.at) : "no time"} \u00B7 ${r.method === "card" ? "Card" : "Cash"} \u00B7 ${r.car || "Job"}`, money(r.amount), "", [r.customer, r.by ? "marked by " + r.by : ""].filter(Boolean).join(" \u00B7 "))), "No paid jobs that day.");
+  }
+  load();
+}
+
 // Card check: Clover's card total for one day next to the tracker's, plus the (collapsed) connection form. Numbers only; Clover has no customer names. Owner only.
 function cloverCard() {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -2870,7 +2956,7 @@ async function renderServicedCars(content) {
             ]),
             el("div", { style: "text-align:right" }, [
               el("div", { class: "mono", style: "color:var(--amber);font-size:16px;font-weight:600", text: money(s.total) }),
-              s.paid ? el("div", { class: "muted", style: "font-size:11px", text: `Paid — ${s.paymentMethod === "cash" ? "Cash" : "Card"}` }) : el("div", { class: "muted", style: "font-size:11px;color:var(--red)", text: "Unpaid" }),
+              s.paid ? el("div", { class: "muted", style: "font-size:11px", text: `Paid — ${s.paymentMethod === "cash" ? "Cash" : "Card"}${paidWhen(s)}` }) : el("div", { class: "muted", style: "font-size:11px;color:var(--red)", text: "Unpaid" }),
             ]),
           ]),
         ]));
@@ -2917,7 +3003,7 @@ async function renderCarsArrived(content) {
             ]),
             el("div", { style: "text-align:right" }, [
               el("div", { class: "mono", style: "color:var(--amber);font-size:16px;font-weight:600", text: money(s.total) }),
-              s.paid ? el("div", { class: "muted", style: "font-size:11px", text: `Paid — ${s.paymentMethod === "cash" ? "Cash" : "Card"}` }) : el("div", { class: "muted", style: "font-size:11px;color:var(--red)", text: "Unpaid" }),
+              s.paid ? el("div", { class: "muted", style: "font-size:11px", text: `Paid — ${s.paymentMethod === "cash" ? "Cash" : "Card"}${paidWhen(s)}` }) : el("div", { class: "muted", style: "font-size:11px;color:var(--red)", text: "Unpaid" }),
             ]),
           ]),
         ]));
@@ -3078,7 +3164,7 @@ async function renderOwnerSales(content) {
           priceRow,
           !cancelled && s.upsellTotal > 0 ? el("div", { class: "muted", style: "font-size:11px;margin-top:2px", text: `Upsells: ${money(s.upsellTotal)}` }) : null,
           el("div", { class: "mono", style: `color:${cancelled ? "var(--red)" : "var(--amber)"};font-size:16px;font-weight:600;margin-top:2px`, text: cancelled ? "—" : `Total: ${money(s.total)}` }),
-          s.paid ? el("div", { class: "muted", style: "font-size:11px", text: `Paid — ${s.paymentMethod === "cash" ? "Cash" : "Card"}` }) : el("div", { class: "muted", style: "font-size:11px", text: cancelled ? "" : "Unpaid" }),
+          s.paid ? el("div", { class: "muted", style: "font-size:11px", text: `Paid — ${s.paymentMethod === "cash" ? "Cash" : "Card"}${paidWhen(s)}` }) : el("div", { class: "muted", style: "font-size:11px", text: cancelled ? "" : "Unpaid" }),
           el("div", { style: "display:flex;gap:6px;margin-top:6px;justify-content:flex-end;flex-wrap:wrap" }, [
             photoToggleBtn, notesToggleBtn, editToggleBtn,
             el("button", { class: "ghost", style: "font-size:10px;padding:3px 7px", onclick: () => navigator.clipboard.writeText(s.id), text: "Copy ID" }),
@@ -5017,6 +5103,10 @@ async function renderManagerJobs(content) {
   // ---------- columns ----------
   const columnOf = (j) => (j.status === "no_show" || j.status === "cancelled") ? "out" : (j.completed && (j.paid || j.noPaymentNeeded)) ? "done" : j.status === "arrived" ? "here" : "coming";
   // "Nano film $120 · Visor strip $40": each upsell on the car with its price (who sold it is on the full card).
+  // "Paid card 2:14 PM by Maria": when the job was marked paid, by whom and how, so it can be lined up with Clover. Jobs paid before the tracker kept this say so.
+  const paidLine = (job) => { if (!job.paid) return null; const t = (iso) => iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) : "", parts = [];
+    if (job.paidCard) parts.push("card" + (job.paidCardAt ? " " + t(job.paidCardAt) : "")); if (job.paidCash) parts.push("cash" + (job.paidCashAt ? " " + t(job.paidCashAt) : ""));
+    return el("div", { "data-part": "card-paid", style: "font-size:12px;color:var(--sub);margin-top:4px", text: "Paid " + (parts.join(" + ") || "") + (job.paidBy ? " by " + job.paidBy : "") + (!job.paidCardAt && !job.paidCashAt ? " (time not recorded)" : "") }); };
   const upsellLine = (job) => (job.upsells || []).length ? el("div", { "data-part": "card-upsells", style: "font-size:12px;color:var(--green);margin-top:5px;overflow-wrap:anywhere", text: "Upsold: " + job.upsells.map((u) => `${u.name} ${money(Number(u.price) || 0)}`).join(" \u00b7 ") }) : null;
   const jobTags = (job, withStatus) => {
     const d = new Date(job.date);
@@ -5100,6 +5190,7 @@ async function renderManagerJobs(content) {
       el("div", { class: "muted", style: "font-size:12px", text: [job.customerName, job.employeeNames && job.employeeNames !== "Unassigned" ? job.employeeNames : null, serviceShort].filter(Boolean).join(" · ") }),
       el("div", { style: "display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:6px" }, [...jobTags(job, kind === "row"), (tipBtn || quick) ? el("span", { style: "margin-left:auto;display:flex;gap:6px" }, [tipBtn, quick]) : null]),
       upsellLine(job),
+      paidLine(job),
       tipBox,
     ]);
     card.addEventListener("click", () => select(job.id));
@@ -5136,6 +5227,7 @@ async function renderManagerJobs(content) {
       ]),
       el("div", { style: "display:flex;gap:5px;flex-wrap:wrap;margin-top:6px" }, jobTags(job, true)),
       upsellLine(job),
+      paidLine(job),
     ]);
     const sec = (tab, children) => el("div", { "data-tab": tab, class: "jp-sec" }, children);
     const editGroup = el("div", { class: "jp-editgroup" + (editOpen.has(job.id) ? " open" : "") }, part("edit"));

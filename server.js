@@ -21,7 +21,7 @@ if (STAGING) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (u, o) => /leadconnector|highlevel|msgsndr|gohighlevel|github|hooks\./i.test(String((u && u.url) || u)) ? Promise.reject(new Error("Blocked: this is the TEST site, it never talks to GHL, GitHub or customers.")) : realFetch(u, o);
 }
-const BUILD = "2026-12-29-clover";
+const BUILD = "2026-12-29-clover2";
 const { vehicleForTech } = require("./techview");
 // The car a tech sees: the manager's correction if there is one, otherwise the year/make/model read from the title. Never the title itself (it carries the service and the price).
 const techCarOf = (db, s) => String(s.techCar || "").trim() || vehicleForTech(s.car, (db.salesReps || []).map((r) => r.initials).filter(Boolean)) || "Car not named yet";
@@ -3354,7 +3354,7 @@ function splitEarlierAppointment(db, req, saleId, originalIso, originalCar, opts
   // The live job becomes the fresh booking it really is. Price is cleared on purpose so it shows
   // up in Cleanup until the real one is entered (or GHL's price sync fills it in).
   live.status = "pending"; live.completed = false;
-  live.paid = false; live.paidCash = false; live.paidCard = false; live.paymentMethod = null;
+  live.paid = false; live.paidCash = false; live.paidCard = false; live.paymentMethod = null; delete live.paidAt; delete live.paidBy; delete live.paidById; delete live.paidCardAt; delete live.paidCashAt;
   // The new booking counts as a close for the rep on the day it REALLY closed (that decides the day it
   // shows in Closing Activity and whether the in-hours or after-hours rate applies); blank means now.
   live.basePrice = 0; live.closedAt = opts.newClosedIso || new Date().toISOString();
@@ -3638,7 +3638,7 @@ app.get("/api/manager/jobs", requireManager, (req, res) => {
     walkInClosedByType: s.walkInClosedByType || null, walkInClosedById: s.walkInClosedById || null, walkInClosedByName: s.walkInClosedByName || null,
     basePrice: s.basePrice || 0, total: saleTotal(s), upsellTotal: saleUpsellTotal(s), upsells: resolveUpsellNames(s.upsells, db),
     isRedo: !!s.isRedo, redoAuto: !!s.redoAuto, noPaymentNeeded: redoFree(s), unpriced: unpricedByTitle(s) && saleTotal(s) <= 0, titlePrice: s.titlePrice == null ? null : s.titlePrice, depositAmount: depositOf(s), balanceDue: depositOf(s) > 0 ? balanceDueOf(s) : null, ghlValue: s.ghlValue == null ? null : s.ghlValue, priceSource: s.priceSource || null, priceLocked: !!s.priceLocked,
-    status: s.status || (s.arrived ? "arrived" : "pending"), completed: !!s.completed, paid: !!s.paid, paymentMethod: s.paymentMethod || null, paidCash: !!s.paidCash, paidCard: !!s.paidCard,
+    status: s.status || (s.arrived ? "arrived" : "pending"), completed: !!s.completed, paid: !!s.paid, paymentMethod: s.paymentMethod || null, paidCash: !!s.paidCash, paidCard: !!s.paidCard, paidAt: s.paidAt || null, paidCardAt: s.paidCardAt || null, paidCashAt: s.paidCashAt || null, paidBy: s.paidBy || "",
     photos: s.photos || { before: {}, after: {} }, notes: s.notes || [], tips: (tipsBySale[s.id] || []).map((t) => tipView(db, t, req.auth)),
   })));
 });
@@ -3817,6 +3817,13 @@ function patchJobHandler(req, res) {
   if (req.body.paidCash !== undefined || req.body.paidCard !== undefined) {
     sale.paid = !!(sale.paidCash || sale.paidCard);
     sale.paymentMethod = sale.paidCash && sale.paidCard ? "both" : sale.paidCash ? "cash" : sale.paidCard ? "card" : null;
+  }
+  // WHEN it was marked paid, by whom, and how: so each card payment can be lined up with Clover's own payment record. Stamped the first time each part becomes true; undoing clears it.
+  if (req.body.paid !== undefined || req.body.paidCash !== undefined || req.body.paidCard !== undefined) {
+    const nowIso = new Date().toISOString(), who = actorInfo(req, db);
+    if (sale.paid) { if (!sale.paidAt) { sale.paidAt = nowIso; sale.paidBy = who.name; sale.paidById = who.id; } } else { delete sale.paidAt; delete sale.paidBy; delete sale.paidById; }
+    if (sale.paidCard) { if (!sale.paidCardAt) sale.paidCardAt = nowIso; } else delete sale.paidCardAt;
+    if (sale.paidCash) { if (!sale.paidCashAt) sale.paidCashAt = nowIso; } else delete sale.paidCashAt;
   }
   // Every path that can change cash (paidCash, paid:false which clears it, or an amount
   // edit) funnels through here, so the Cash & Expenses log always matches.
@@ -5608,31 +5615,54 @@ app.put("/api/owner/shop-settings", requireOwner, (req, res) => {
 const clover = require("./clover");
 const cloverCfg = () => { const c = loadDB().clover || {}; return { merchantId: String(c.merchantId || "").trim(), token: String(c.token || "").trim() }; };
 const cloverReady = () => { const c = cloverCfg(); return !!(c.merchantId && c.token); };
-// The card money the tracker expects Clover to have taken at the shop that day: jobs that day marked paid by card (and the card part of "both"), counting the balance paid then (the total minus any deposit taken earlier).
-function trackerCardDay(db, date) {
-  const dayOfSale = (x) => (x.date ? EASTERN_DAY_FMT.format(new Date(x.date)) : "");
-  let total = 0, deposits = 0, jobs = 0, cashJobs = 0;
+// What the tracker says was paid that day (by the day of the appointment), one row per payment: a card part and/or a cash part for each paid job. `at` is when it was marked paid (null for jobs paid before
+// the tracker started keeping that time). The card part is the balance paid at the shop (total minus any deposit taken earlier, minus the cash part of a "both" job).
+const dayOfSaleET = (x) => (x.date ? EASTERN_DAY_FMT.format(new Date(x.date)) : "");
+function trackerPaymentsDay(db, date) {
+  const rows = [];
   db.sales.forEach((x) => {
-    if (!x.paid || dayOfSale(x) !== date || x.status === "cancelled" || x.status === "no_show") return;
-    if (x.paymentMethod === "cash") { cashJobs++; return; }
-    const due = balanceDueOf(x), cashPart = x.paymentMethod === "both" ? (db.cashEntries || []).filter((e) => e.autoFromJob && e.saleId === x.id).reduce((a, e) => a + (e.amount || 0), 0) : 0;
-    const card = Math.max(0, Math.round((due - cashPart) * 100) / 100); if (!(card > 0)) return;
-    total += card; deposits += depositOf(x); jobs++;
+    if (!x.paid || dayOfSaleET(x) !== date || x.status === "cancelled" || x.status === "no_show") return;
+    const due = balanceDueOf(x), cashEntry = (db.cashEntries || []).find((e) => e.autoFromJob && e.saleId === x.id && e.type === "cashIn");
+    const cashPart = x.paymentMethod === "cash" ? (cashEntry ? Number(cashEntry.amount) || 0 : due) : x.paymentMethod === "both" ? (cashEntry ? Number(cashEntry.amount) || 0 : 0) : 0;
+    const cardPart = x.paymentMethod === "cash" ? 0 : Math.max(0, Math.round((due - cashPart) * 100) / 100);
+    const base = { saleId: x.id, car: x.car || "", customer: x.customerName || "", by: x.paidBy || "", deposit: depositOf(x) };
+    if (cardPart > 0) rows.push({ ...base, method: "card", amount: cardPart, at: x.paidCardAt || (x.paymentMethod === "card" ? x.paidAt : null) || null });
+    if (cashPart > 0) rows.push({ ...base, method: "cash", amount: Math.round(cashPart * 100) / 100, at: x.paidCashAt || (cashEntry && cashEntry.timestamp) || (x.paymentMethod === "cash" ? x.paidAt : null) || null });
   });
-  return { cardTotal: Math.round(total * 100) / 100, jobs, cashJobs, depositsOnThoseJobs: Math.round(deposits * 100) / 100 };
+  return rows.sort((a, b) => String(a.at || "9").localeCompare(String(b.at || "9")));
 }
-// TEST SITE ONLY: a pretend Clover that has a payment for every card job plus one extra $60 payment, so the owner can see what a mismatch looks like. It never leaves the server.
-const cloverFakeDay = (db, date) => { const t = trackerCardDay(db, date), cents = Math.round(t.cardTotal * 100) + 6000; return { cardSales: cents / 100, cardTips: 0, cardTax: Math.round(cents * 0.06) / 100, cardCount: t.jobs + 1, cashRung: 0, cashCount: 0, otherRung: 0, otherCount: 0, refunds: 0, refundCount: 0 }; };
+function trackerCardDay(db, date) {
+  const rows = trackerPaymentsDay(db, date), card = rows.filter((r) => r.method === "card");
+  return { cardTotal: Math.round(card.reduce((t, r) => t + r.amount, 0) * 100) / 100, jobs: card.length, cashJobs: rows.filter((r) => r.method === "cash").length, depositsOnThoseJobs: Math.round(card.reduce((t, r) => t + r.deposit, 0) * 100) / 100 };
+}
+// Pair each Clover card payment with a tracker card payment: same amount first (nearest in time wins when several are the same), then amounts within $2 and within an hour, shown as "close". Clover has no names, so
+// amount is the key and time is only a tie-break. Anything left over on either side is listed.
+function matchPayments(clv, trk) {
+  const left = trk.filter((r) => r.method === "card").map((r) => ({ ...r })), used = new Set(), matched = [], cloverLeft = [];
+  const gap = (c, r) => (r.at ? Math.abs(c.at - Date.parse(r.at)) : Infinity), cents = (n) => Math.round(n * 100);
+  const take = (c, test) => { let best = -1, bg = Infinity; left.forEach((r, i) => { if (used.has(i) || !test(r)) return; const g = gap(c, r); if (best < 0 || g < bg) { best = i; bg = g; } }); return best; };
+  const pend = [];
+  clv.forEach((c) => { const i = take(c, (r) => cents(r.amount) === cents(c.amount)); if (i >= 0) { used.add(i); matched.push({ clover: c, job: left[i], minutesApart: left[i].at ? Math.round(Math.abs(c.at - Date.parse(left[i].at)) / 60000) : null, close: false, amountDiff: 0 }); } else pend.push(c); });
+  pend.forEach((c) => { const i = take(c, (r) => r.at && Math.abs(cents(r.amount) - cents(c.amount)) <= 200 && Math.abs(c.at - Date.parse(r.at)) <= 3600000); if (i >= 0) { used.add(i); matched.push({ clover: c, job: left[i], minutesApart: Math.round(Math.abs(c.at - Date.parse(left[i].at)) / 60000), close: true, amountDiff: Math.round((c.amount - left[i].amount) * 100) / 100 }); } else cloverLeft.push(c); });
+  return { matched: matched.sort((a, b) => a.clover.at - b.clover.at), cloverOnly: cloverLeft, trackerOnly: left.filter((_, i) => !used.has(i)) };
+}
+// TEST SITE ONLY: a pretend Clover with a payment for every card job (a couple of minutes after it was marked paid) plus, on today only, one extra $60 payment so a mismatch can be seen. It never leaves the server.
+function cloverFakeDay(db, date) {
+  const rows = trackerPaymentsDay(db, date).filter((r) => r.method === "card"), extra = date === EASTERN_DAY_FMT.format(new Date()), base = Date.parse(startOfDayEastern(date)) + 13 * 3600000;
+  const list = rows.map((r, i) => ({ id: "f" + i, at: r.at ? Date.parse(r.at) + 120000 : base + i * 60000, amount: r.amount, tip: 0 })); if (extra) list.push({ id: "fx", at: base + 3600000, amount: 60, tip: 0 });
+  const total = Math.round(list.reduce((t, p) => t + p.amount, 0) * 100) / 100;
+  return { cardSales: total, cardTips: 0, cardTax: Math.round(total * 6) / 100, cardCount: list.length, cashRung: 0, cashCount: 0, otherRung: 0, otherCount: 0, refunds: 0, refundCount: 0, cardPayments: list };
+}
 const cloverCache = new Map();
+const dayBounds = (date) => { const next = new Date(date + "T12:00:00Z"); next.setUTCDate(next.getUTCDate() + 1); return [Date.parse(startOfDayEastern(date)), Date.parse(startOfDayEastern(next.toISOString().slice(0, 10)))]; };
 async function cloverCheckFor(date) {
   const db = loadDB(), fake = STAGING && !process.env.CLOVER_BASE;
   if (!fake && !cloverReady()) return { configured: false, date };
   const key = date + "|" + (fake ? "fake" : cloverCfg().merchantId), hit = cloverCache.get(key); if (hit && Date.now() - hit.at < 45000 && !fake) return hit.v;
-  const next = new Date(date + "T12:00:00Z"); next.setUTCDate(next.getUTCDate() + 1);
-  const lo = Date.parse(startOfDayEastern(date)), hi = Date.parse(startOfDayEastern(next.toISOString().slice(0, 10)));
-  const c = fake ? cloverFakeDay(db, date) : await clover.cloverDay(cloverCfg(), lo, hi), t = trackerCardDay(db, date);
-  const cloverNet = Math.round((c.cardSales - c.refunds) * 100) / 100, diff = Math.round((cloverNet - t.cardTotal) * 100) / 100;
-  const v = { configured: true, fake, date, clover: { ...c, net: cloverNet }, tracker: t, diff, matches: Math.abs(diff) <= 1 };
+  const [lo, hi] = dayBounds(date), c = fake ? cloverFakeDay(db, date) : await clover.cloverDay(cloverCfg(), lo, hi), t = trackerCardDay(db, date);
+  const cloverNet = Math.round((c.cardSales - c.refunds) * 100) / 100, diff = Math.round((cloverNet - t.cardTotal) * 100) / 100, rows = trackerPaymentsDay(db, date);
+  const { cardPayments, ...cs } = c;
+  const v = { configured: true, fake, date, clover: { ...cs, net: cloverNet }, tracker: t, diff, matches: Math.abs(diff) <= 1, match: matchPayments(cardPayments || [], rows), payments: rows };
   if (!fake) cloverCache.set(key, { at: Date.now(), v }); return v;
 }
 const cloverDateOk = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")) && !isNaN(Date.parse(d));
@@ -5657,11 +5687,57 @@ app.get("/api/owner/clover/check", requireOwner, async (req, res) => {
   const date = cloverDateOk(req.query.date) ? req.query.date : cloverTodayET();
   try { res.json(await cloverCheckFor(date)); } catch (e) { res.status(502).json({ error: e.message || "Clover didn't answer." }); }
 });
+app.get("/api/owner/payments", requireOwner, (req, res) => res.json({ date: cloverDateOk(req.query.date) ? req.query.date : cloverTodayET(), rows: trackerPaymentsDay(loadDB(), cloverDateOk(req.query.date) ? req.query.date : cloverTodayET()) }));
+// ---- Dashboard over a range of days ----
+// One row per day: Clover card (net of refunds) next to the tracker's card total, plus the tracker's cash taken in, cash spent, card spending and what was deposited at the bank. Clover only serves about the last 90
+// days, so each finished day's Clover numbers are SAVED here (db.cloverDays) the first time they are read, and the history stays after Clover stops serving it. Yesterday and the day before are re-read each time
+// (a refund or a late batch can still change them). Today is always live.
+const CLOVER_WINDOW_DAYS = 88;
+const etDaysBetween = (from, to) => { const out = []; const d = new Date(from + "T12:00:00Z"), end = new Date(to + "T12:00:00Z"); for (let n = 0; d <= end && n < 400; n++) { out.push(d.toISOString().slice(0, 10)); d.setUTCDate(d.getUTCDate() + 1); } return out; };
+const etAdd = (date, n) => { const d = new Date(date + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+async function cloverSnapshotDays(days) {            // fetch these days from Clover in one go, store the finished ones; returns { date: snapshot } for all of them
+  const fake = STAGING && !process.env.CLOVER_BASE, out = {}; if (!days.length) return out;
+  if (fake) { const db = loadDB(); days.forEach((d) => { const { cardPayments, ...c } = cloverFakeDay(db, d); out[d] = { ...c, net: Math.round((c.cardSales - c.refunds) * 100) / 100 }; }); return out; }
+  const [lo] = dayBounds(days[0]), [, hi] = dayBounds(days[days.length - 1]), raw = await clover.cloverFetch(cloverCfg(), lo, hi);
+  const by = {}; days.forEach((d) => { by[d] = { payments: [], refunds: [] }; });
+  raw.payments.forEach((p) => { const d = EASTERN_DAY_FMT.format(new Date(Number(p.createdTime) || 0)); if (by[d]) by[d].payments.push(p); });
+  raw.refunds.forEach((r) => { const d = EASTERN_DAY_FMT.format(new Date(Number(r.createdTime) || 0)); if (by[d]) by[d].refunds.push(r); });
+  const today = cloverTodayET(), db = loadDB(); db.cloverDays = db.cloverDays || {}; let saved = false;
+  days.forEach((d) => { const sm = clover.summarize(by[d].payments, by[d].refunds); out[d] = { ...sm, net: Math.round((sm.cardSales - sm.refunds) * 100) / 100 }; if (d < today) { db.cloverDays[d] = { ...out[d], savedAt: new Date().toISOString() }; saved = true; } });
+  if (saved) saveDB(db); return out;
+}
+async function cloverDaysFor(days) {                 // saved copies first; only ask Clover for what is missing, recent, or today
+  const fake = STAGING && !process.env.CLOVER_BASE; if (!fake && !cloverReady()) return { configured: false, days: {} };
+  const db = loadDB(), saved = db.cloverDays || {}, today = cloverTodayET(), fresh = new Set([today, etAdd(today, -1), etAdd(today, -2)]), earliest = etAdd(today, -CLOVER_WINDOW_DAYS), out = {}, need = [];
+  days.forEach((d) => { if (d < today && saved[d] && !fresh.has(d)) out[d] = saved[d]; else if (d >= earliest || fake) need.push(d); });
+  let error = "";
+  if (need.length) { try { Object.assign(out, await cloverSnapshotDays(need.sort())); } catch (e) { error = e.message || "Clover didn't answer."; days.forEach((d) => { if (!out[d] && saved[d]) out[d] = saved[d]; }); } }
+  return { configured: true, days: out, error, olderThanClover: days.filter((d) => !out[d] && d < earliest).length };
+}
+app.get("/api/owner/money-range", requireOwner, async (req, res) => {
+  const today = cloverTodayET(); let from = cloverDateOk(req.query.from) ? req.query.from : etAdd(today, -6), to = cloverDateOk(req.query.to) ? req.query.to : today;
+  if (to > today) to = today; if (from > to) from = to; if (etDaysBetween(from, to).length > 366) from = etAdd(to, -365);
+  const days = etDaysBetween(from, to), db = loadDB(), cl = await cloverDaysFor(days), by = {};
+  days.forEach((d) => { by[d] = { date: d, cashIn: 0, cashOut: 0, cardSpend: 0, deposits: 0 }; });
+  const deposits = [];
+  (db.cashEntries || []).forEach((e) => { const d = EASTERN_DAY_FMT.format(new Date(e.timestamp)), r = by[d]; if (!r) return; const a = Number(e.amount) || 0;
+    if (e.type === "cashIn") r.cashIn += a; else if (e.type === "cashOut") r.cashOut += a; else if (e.type === "cardExpense") r.cardSpend += a;
+    else if (e.type === "bankDeposit" && !e.notCash) { r.deposits += a; deposits.push({ id: e.id, at: e.timestamp, amount: a, by: e.enteredByName || "", flagged: !!e.flagged, flagReason: e.flagReason || "", hasSlip: !!e.receiptPhoto, slipSeen: Array.isArray(e.receiptAmounts) ? e.receiptAmounts.slice(0, 6) : [] }); } });
+  const rows = days.map((d) => { const t = trackerCardDay(db, d), c = cl.days[d] || null, r = by[d], rd = (n) => Math.round(n * 100) / 100;
+    return { date: d, trackerCard: t.cardTotal, trackerCardJobs: t.jobs, cloverNet: c ? c.net : null, cloverCount: c ? c.cardCount : null, cloverTips: c ? c.cardTips : null, cloverCash: c ? c.cashRung : null, diff: c ? rd(c.net - t.cardTotal) : null, cashIn: rd(r.cashIn), cashOut: rd(r.cashOut), cardSpend: rd(r.cardSpend), deposits: rd(r.deposits) }; });
+  const sum = (k) => Math.round(rows.reduce((t, r) => t + (r[k] || 0), 0) * 100) / 100, sumC = Math.round(rows.filter((r) => r.cloverNet != null).reduce((t, r) => t + r.cloverNet, 0) * 100) / 100;
+  const allSum = (t) => db.cashEntries.filter((e) => e.type === t && !(t === "bankDeposit" && e.notCash)).reduce((a, e) => a + (Number(e.amount) || 0), 0);
+  res.json({ fake: STAGING && !process.env.CLOVER_BASE, from, to, rows, deposits: deposits.sort((a, b) => b.at.localeCompare(a.at)), cloverConfigured: cl.configured, cloverError: cl.error || "", cloverMissingDays: rows.filter((r) => r.cloverNet == null).length, olderThanClover: cl.olderThanClover || 0,
+    totals: { trackerCard: sum("trackerCard"), cloverNet: sumC, diff: Math.round((sumC - rows.filter((r) => r.cloverNet != null).reduce((t, r) => t + r.trackerCard, 0)) * 100) / 100, cashIn: sum("cashIn"), cashOut: sum("cashOut"), cardSpend: sum("cardSpend"), deposits: sum("deposits") },
+    drawerNow: Math.round(((Number(db.cashOpeningBalance) || 0) + allSum("cashIn") - allSum("cashOut") - allSum("bankDeposit")) * 100) / 100 });
+});
+// Keep a saved copy of each finished day even when nobody opens the screen (Clover forgets after about 90 days).
+setTimeout(() => { const run = async () => { if (!cloverReady()) return; try { const t = cloverTodayET(); await cloverDaysFor(etDaysBetween(etAdd(t, -5), t)); } catch (e) { /* the screen shows the problem when someone looks */ } }; run(); setInterval(run, 6 * 3600000); }, 90000);
 // For the combined rep tracker (owner phone alerts and the all-shops view). Same shared secret as the other cross-location routes.
 app.get("/api/cross-location/clover-check", async (req, res) => {
   if (!crossSecretOk(req)) return res.status(401).json({ error: "Wrong secret." });
   const date = cloverDateOk(req.query.date) ? req.query.date : cloverTodayET();
-  try { res.json({ ok: true, ...(await cloverCheckFor(date)) }); } catch (e) { res.json({ ok: true, configured: true, date, error: e.message || "Clover didn't answer." }); }
+  try { const { match, payments, ...lite } = await cloverCheckFor(date); res.json({ ok: true, ...lite, unmatched: match ? { cloverOnly: match.cloverOnly.length, trackerOnly: match.trackerOnly.length } : undefined }); } catch (e) { res.json({ ok: true, configured: true, date, error: e.message || "Clover didn't answer." }); }
 });
 // ---------- Duplicate report: every customer who has more than one opportunity or appointment that looks like the same thing ----------
 // It only READS GHL. Each group says which record to KEEP and what to do with the rest, and whether that is SAFE to do without a person looking or needs a REVIEW first.
@@ -7018,14 +7094,14 @@ app.get("/api/owner/export/csv", requireOwner, (req, res) => {
   const db = loadDB();
   const { start, end } = dateRangeFor(req.query);
   const sales = db.sales.filter((s) => inRange(s.date, start, end));
-  const headers = ["Date", "Car", "Customer", "Phone", "Email", "Base Service", "Worked By", "Base Price", "Upsell Total", "Total", "Status", "Completed", "Paid", "Payment Method", "Upsells (detail)"];
+  const headers = ["Date", "Car", "Customer", "Phone", "Email", "Base Service", "Worked By", "Base Price", "Upsell Total", "Total", "Status", "Completed", "Paid", "Payment Method", "Paid at (ET)", "Marked paid by", "Upsells (detail)"];
   const rows = sales.map((s) => {
     const upsells = resolveUpsellNames(s.upsells, db);
     const upsellDetail = upsells.map((u) => `${u.name}: ${money2(u.price)} (${u.attributedToName})`).join("; ");
     return [
       s.date || "", s.car || "", s.customerName || "", s.customerPhone || "", s.customerEmail || "",
       s.baseService || "", s.employeeNames || "Unassigned", money2(s.basePrice), money2(saleUpsellTotal(s)), money2(saleTotal(s)),
-      s.status || "pending", s.completed ? "Yes" : "No", s.paid ? "Yes" : "No", s.paymentMethod || "", upsellDetail,
+      s.status || "pending", s.completed ? "Yes" : "No", s.paid ? "Yes" : "No", s.paymentMethod || "", (s.paidAt ? new Date(s.paidAt).toLocaleString("en-US", { timeZone: "America/New_York" }) : ""), s.paidBy || "", upsellDetail,
     ];
   });
   const csv = [headers, ...rows].map((r) => r.map(csvEscape).join(",")).join("\n");
